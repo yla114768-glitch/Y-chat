@@ -1,3 +1,4 @@
+
 package com.youssef.ychat
 
 import android.app.*
@@ -15,24 +16,32 @@ class CallService : Service() {
         val channelId = "calls"
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
-                channelId, "المكالمات", NotificationManager.IMPORTANCE_LOW
+                channelId, "المكالمات", NotificationManager.IMPORTANCE_DEFAULT
             )
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
 
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
         val openApp = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Y chat")
-            .setContentText("المكالمة شغالة")
+            .setContentText("المكالمة شغالة، دوس عشان ترجع")
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentIntent(openApp)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= 29) {
