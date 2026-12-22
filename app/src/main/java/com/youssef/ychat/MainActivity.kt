@@ -17,9 +17,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingAction = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        readIntent(intent)
 
         val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
@@ -48,7 +50,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(Bridge(), "AndroidApp")
-
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread { request.grant(request.resources) }
@@ -61,14 +62,35 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
-                val intent = params.createIntent()
-                startActivityForResult(intent, 2)
+                startActivityForResult(params.createIntent(), 2)
                 return true
             }
         }
-
         webView.webViewClient = WebViewClient()
         webView.loadUrl("file:///android_asset/index.html")
+
+        val prefs = getSharedPreferences("ychat", Context.MODE_PRIVATE)
+        if ((prefs.getString("name", "") ?: "").isNotEmpty()) {
+            startNotify()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readIntent(intent)
+    }
+
+    private fun readIntent(intent: Intent?) {
+        val action = intent?.getStringExtra("action") ?: return
+        pendingAction = if (action == "open_chat") {
+            "open_chat:" + (intent.getStringExtra("chatKey") ?: "")
+        } else action
+    }
+
+    private fun startNotify() {
+        val i = Intent(this, NotifyService::class.java)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
     }
 
     inner class Bridge {
@@ -87,6 +109,7 @@ class MainActivity : AppCompatActivity() {
         fun saveLogin(name: String, pin: String) {
             getSharedPreferences("ychat", Context.MODE_PRIVATE).edit()
                 .putString("name", name).putString("pin", pin).apply()
+            runOnUiThread { startNotify() }
         }
 
         @JavascriptInterface
@@ -100,6 +123,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearLogin() {
             getSharedPreferences("ychat", Context.MODE_PRIVATE).edit().clear().apply()
+            stopService(Intent(this@MainActivity, NotifyService::class.java))
+        }
+
+        @JavascriptInterface
+        fun getPendingAction(): String {
+            val a = pendingAction
+            pendingAction = ""
+            return a
         }
     }
 
