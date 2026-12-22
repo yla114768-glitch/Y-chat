@@ -234,4 +234,38 @@ setTimeout(function(){
   if(n) enter(n,p||'');
   else showLogin();
 },1200);
+           </script><script>
+var aiHistory=[{role:'system',content:'انت Y AI، مساعد ودود في تطبيق دردشة. رد بنفس لغة اللي بيكلمك، وباختصار على قد السؤال.'}];
+function aiBubble(text,cls){
+  var d=document.createElement('div');
+  d.className='msg '+cls;
+  d.textContent=text;
+  document.getElementById('aiMsgs').appendChild(d);
+  d.scrollIntoView();
+  return d;
+}
+async function sendAI(){
+  var inp=document.getElementById('aiText');
+  var t=inp.value.trim();
+  if(!t) return;
+  inp.value='';
+  aiBubble(t,'me');
+  aiHistory.push({role:'user',content:t});
+  var wait=aiBubble('بيفكر...','other');
+  try{
+    var r=await fetch('https://api.keyapiaifree.com/v1/chat/completions',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({model:'free-ai',messages:aiHistory})
+    });
+    if(!r.ok) throw new Error(r.status);
+    var j=await r.json();
+    var ans=j.choices[0].message.content;
+    wait.textContent=ans;
+    aiHistory.push({role:'assistant',content:ans});
+  }catch(e){
+    wait.textContent='حصلت مشكلة ('+e.message+')، استنى ثواني وجرّب تاني';
+  }
+  wait.scrollIntoView();
+}
            </script></body></html>
