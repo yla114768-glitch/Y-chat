@@ -5,19 +5,37 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Base64
+import android.util.DisplayMetrics
 import android.webkit.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingAction = ""
+
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private var lastFrameTime = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +111,91 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
     }
 
+    private fun startScreenCapture(resultCode: Int, data: Intent) {
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projection = manager.getMediaProjection(resultCode, data)
+        projection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopScreenCapture()
+            }
+        }, Handler(mainLooper))
+
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        val width = (metrics.widthPixels / 2) and -2
+        val height = (metrics.heightPixels / 2) and -2
+        val density = metrics.densityDpi
+
+        captureThread = HandlerThread("screenCapture").apply { start() }
+        val handler = Handler(captureThread!!.looper)
+
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameTime < 200) return@setOnImageAvailableListener
+                lastFrameTime = now
+
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+
+                var bitmap = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888
+                )
+                bitmap.copyPixelsFromBuffer(buffer)
+                if (rowPadding != 0) {
+                    val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
+                    bitmap.recycle()
+                    bitmap = cropped
+                }
+
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 45, out)
+                bitmap.recycle()
+                val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.onScreenFrame && onScreenFrame('data:image/jpeg;base64,$base64')",
+                        null
+                    )
+                }
+            } catch (e: Exception) {
+            } finally {
+                image.close()
+            }
+        }, handler)
+
+        virtualDisplay = projection?.createVirtualDisplay(
+            "YchatScreen",
+            width,
+            height,
+            density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface,
+            null,
+            handler
+        )
+    }
+
+    private fun stopScreenCapture() {
+        try { virtualDisplay?.release() } catch (e: Exception) {}
+        try { imageReader?.close() } catch (e: Exception) {}
+        try { projection?.stop() } catch (e: Exception) {}
+        virtualDisplay = null
+        imageReader = null
+        projection = null
+        captureThread?.quitSafely()
+        captureThread = null
+    }
+
     inner class Bridge {
         @JavascriptInterface
         fun startCall() {
@@ -102,7 +205,22 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun stopCall() {
+            runOnUiThread { stopScreenCapture() }
             stopService(Intent(this@MainActivity, CallService::class.java))
+        }
+
+        @JavascriptInterface
+        fun startScreenShare() {
+            runOnUiThread {
+                val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                @Suppress("DEPRECATION")
+                startActivityForResult(manager.createScreenCaptureIntent(), 3)
+            }
+        }
+
+        @JavascriptInterface
+        fun stopScreenShare() {
+            runOnUiThread { stopScreenCapture() }
         }
 
         @JavascriptInterface
@@ -142,6 +260,8 @@ class MainActivity : AppCompatActivity() {
             } else null
             fileCallback?.onReceiveValue(result)
             fileCallback = null
+        } else if (requestCode == 3 && resultCode == Activity.RESULT_OK && data != null) {
+            startScreenCapture(resultCode, data)
         }
     }
 
