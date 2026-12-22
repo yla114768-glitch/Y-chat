@@ -28,13 +28,17 @@ header button{background:none;font-size:21px;padding:4px}
 .avatar img{width:100%;height:100%;object-fit:cover}
 .row .grow{flex:1;min-width:0}
 .row button{padding:8px 13px;font-size:14px}
+.badge{background:#a855f7;color:#fff;border-radius:50%;min-width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:bold;padding:0 6px;margin-right:6px}
 .reject{background:#3b0764}
 .sec{color:#c084fc;font-weight:bold;margin:16px 0 8px}
 .empty{text-align:center;color:#a78bfa;margin-top:45px;line-height:1.9}
 #msgs{flex:1;overflow:auto;padding:12px}
 .msg{max-width:78%;padding:8px 11px;margin:6px 0;border-radius:12px;clear:both;word-wrap:break-word}
 .me{background:#5b21b6;float:left}.other{background:#1e1033;float:right}
+.callLog{float:none;clear:both;margin:10px auto;background:#2a1450;color:#ddd6fe;text-align:center;width:fit-content;max-width:90%;border-radius:20px;font-size:14px}
 .msg img,.msg video{max-width:100%;border-radius:10px;display:block}
+.msg a{color:#c4b5fd;font-weight:bold}
+.del{background:none;padding:0 4px;font-size:13px;opacity:.75}
 .time{color:#c4b5fd;font-size:11px;text-align:left}
 .ticks{color:#a78bfa;letter-spacing:-4px;margin-right:5px}
 .ticks.read{color:#38bdf8}
@@ -68,7 +72,11 @@ header button{background:none;font-size:21px;padding:4px}
 </head>
 <body>
 
-<div id="login" class="screen center active">
+<div id="splash" class="screen center active">
+  <div class="logo">Y chat</div>
+</div>
+
+<div id="login" class="screen center">
   <div class="logo">Y chat</div>
   <input id="name" placeholder="الاسم المميز (عربي أو إنجليزي)">
   <input id="pin" type="password" inputmode="numeric" placeholder="الرقم السري">
@@ -129,7 +137,7 @@ header button{background:none;font-size:21px;padding:4px}
   <div id="msgs"></div>
   <div id="bar">
     <button onclick="document.getElementById('file').click()" style="background:#3b0764">📎</button>
-    <input type="file" id="file" accept="image/*,video/*" style="display:none" onchange="sendFile(this)">
+    <input type="file" id="file" style="display:none" onchange="sendFile(this)">
     <input id="text" placeholder="اكتب رسالة..." onkeydown="if(event.key==='Enter')sendMsg()">
     <button onclick="sendMsg()">➤</button>
   </div>
@@ -213,7 +221,8 @@ function toast(t){
 }
 
 let me='', myKey='';
-let allUsers={}, myFriends={}, myBlocked={}, sentReqs={}, target='', targetKey='', curChannel='', lastSig='';
+let allUsers={}, myFriends={}, myBlocked={}, sentReqs={}, unread={};
+let target='', targetKey='', curChannel='', lastSig='';
 
 async function register(){
   const n=$('name').value.trim(), p=$('pin').value.trim();
@@ -224,23 +233,43 @@ async function register(){
 }
 async function login(){
   const n=$('name').value.trim(), p=$('pin').value.trim();
-  if(!n||!p) return;
+  if(!n||!p){ showLogin(); return; }
   const u=await api('/users/'+key(n));
-  if(!u) return show('الحساب ده مش موجود');
-  if(u.pin!==p) return show('الرقم السري غلط');
+  if(!u){ showLogin(); return show('الحساب ده مش موجود'); }
+  if(u.pin!==p){ showLogin(); return show('الرقم السري غلط'); }
   enter(n,p);
+}
+function showLogin(){
+  $('splash').classList.remove('active');
+  if(!me) $('login').classList.add('active');
 }
 function enter(n,p){
   me=n; myKey=key(n);
   localStorage.setItem('yName',n); localStorage.setItem('yPin',p);
   if(window.AndroidApp&&AndroidApp.saveLogin) AndroidApp.saveLogin(n,p);
-  $('login').classList.remove('active'); $('home').classList.add('active');
+  $('splash').classList.remove('active');
+  $('login').classList.remove('active');
+  $('home').classList.add('active');
   $('myName').textContent=n; $('setName').textContent=n;
   refresh(); heartbeat();
   setInterval(heartbeat,8000);
   setInterval(refresh,6000);
   setInterval(checkIncoming,2500);
   setInterval(loadMsgs,2000);
+  setInterval(checkPending,1500);
+}
+async function checkPending(){
+  if(!window.AndroidApp||!AndroidApp.getPendingAction) return;
+  const a=AndroidApp.getPendingAction();
+  if(!a) return;
+  if(a==='accept_call'){
+    await checkIncoming();
+    if(incData) acceptCall();
+  }else if(a.startsWith('open_chat:')){
+    const k=a.slice(10);
+    if(!allUsers[k]) await refresh();
+    if(allUsers[k]) openChat(k);
+  }
 }
 function heartbeat(){ if(me) api('/users/'+myKey,'PATCH',{online:Date.now()}); }
 function show(t){ $('msg').textContent=t; }
@@ -260,6 +289,7 @@ function canSeePhoto(u,k){
 function avatar(u,k){
   return canSeePhoto(u,k) ? '<img src="'+u.photo+'">' : esc((u&&u.name||'؟')[0]);
 }
+function threadWith(k){ return '/dms/'+[myKey,k].sort().join('_'); }
 
 async function refresh(){
   if(!me) return;
@@ -272,6 +302,13 @@ async function refresh(){
     $('setAvatar').innerHTML=avatar(mine,myKey);
     $('photoPrivacy').value=mine.photoPrivacy||'public';
   }
+  unread={};
+  for(const k in myFriends){
+    if(myBlocked[k]) continue;
+    const data=await api(threadWith(k));
+    if(data) unread[k]=Object.values(data)
+      .filter(m=>m.from!==myKey&&!m.seen&&m.type!=='call').length;
+  }
   const reqs=await api('/requests/'+myKey)||{};
   $('requests').innerHTML=Object.keys(reqs).length?'<div class="sec">طلبات صداقة</div>':'';
   for(const k in reqs){
@@ -282,13 +319,15 @@ async function refresh(){
     '<button class="reject" onclick="rejectReq(\''+k+'\')">رفض</button></div>';
   }
   $('friends').innerHTML='';
-  const fk=Object.keys(myFriends).filter(k=>!myBlocked[k]);
+  const fk=Object.keys(myFriends).filter(k=>!myBlocked[k])
+    .sort((a,b)=>(unread[b]||0)-(unread[a]||0));
   if(!fk.length) $('friends').innerHTML='<div class="empty">مفيش أصدقاء لسه<br>ابحث عن حد باسمه المميز وابعتله طلب</div>';
   fk.forEach(k=>{
     const u=allUsers[k]; if(!u) return;
     const on=Date.now()-(u.online||0)<20000;
     $('friends').innerHTML+='<div class="row"><div class="avatar">'+avatar(u,k)+
-    '</div><div class="grow">'+esc(u.name)+(on?' 🟢':'')+'</div>'+
+    '</div><div class="grow">'+esc(u.name)+(on?' 🟢':'')+
+    (unread[k]?'<span class="badge">'+unread[k]+'</span>':'')+'</div>'+
     '<button onclick="openChat(\''+k+'\')">دردشة</button></div>';
   });
   $('blocked').innerHTML=Object.keys(myBlocked).map(k=>
@@ -335,7 +374,7 @@ async function rejectReq(k){
   refresh();
 }
 
-function thread(){ return '/dms/'+[myKey,targetKey].sort().join('_'); }
+function thread(){ return threadWith(targetKey); }
 function openChat(k){
   targetKey=k; target=allUsers[k].name; lastSig='';
   $('chatTitle').textContent=target;
@@ -343,7 +382,11 @@ function openChat(k){
   $('chatScreen').classList.add('on');
   loadMsgs();
 }
-function closeChat(){ $('chatScreen').classList.remove('on'); targetKey=''; }
+function closeChat(){
+  $('chatScreen').classList.remove('on');
+  targetKey='';
+  refresh();
+}
 async function blockUser(){
   if(!await dlg('تحظر '+target+'؟ مش هيقدر يبعتلك ولا يرن عليك.','', 'حظر')) return;
   await api('/blocked/'+myKey+'/'+targetKey,'PUT',target);
@@ -361,6 +404,13 @@ async function sendMsg(){
   await api(thread(),'POST',{from:myKey,name:me,text:t,time:Date.now()});
   loadMsgs();
 }
+async function deleteMsg(k){
+  if(!await dlg('تمسح الرسالة دي عندك وعنده؟','','مسح')) return;
+  await api(thread()+'/'+k,'DELETE');
+  lastSig='';
+  loadMsgs();
+  toast('اتمسحت 🗑️');
+}
 function compress(file,max,quality,cb){
   const img=new Image();
   img.onload=()=>{
@@ -376,14 +426,24 @@ function sendFile(inp){
   const f=inp.files[0]; inp.value=''; if(!f) return;
   if(f.type.startsWith('image/')){
     compress(f,800,0.65,async d=>{
-      await api(thread(),'POST',{from:myKey,name:me,text:'',img:d,time:Date.now()}); loadMsgs();
+      await api(thread(),'POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});
+      loadMsgs();
     });
-  }else if(f.type.startsWith('video/')){
-    if(f.size>5*1024*1024) return toast('الفيديو أكبر من 5 ميجا');
+  }else{
+    if(f.size>5*1024*1024) return toast('الملف أكبر من 5 ميجا');
+    toast('بيتبعت...');
     const r=new FileReader();
-    r.onload=async()=>{ await api(thread(),'POST',{from:myKey,name:me,text:'',vid:r.result,time:Date.now()}); loadMsgs(); };
+    r.onload=async()=>{
+      if(f.type.startsWith('video/')){
+        await api(thread(),'POST',{from:myKey,name:me,text:'',vid:r.result,time:Date.now()});
+      }else{
+        await api(thread(),'POST',{from:myKey,name:me,text:'',file:r.result,
+          fileName:f.name,mime:f.type,time:Date.now()});
+      }
+      loadMsgs();
+    };
     r.readAsDataURL(f);
-  }else toast('صورة أو فيديو بس دلوقتي');
+  }
 }
 async function loadMsgs(){
   if(!targetKey||!$('chatScreen').classList.contains('on')) return;
@@ -395,13 +455,21 @@ async function loadMsgs(){
     if(m.from!==myKey&&!m.seen) api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true});
   }
   $('msgs').innerHTML=msgs.map(m=>{
+    const time=new Date(m.time).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'});
+    if(m.type==='call'){
+      const who=m.from===myKey?'انت رنيت':'رن عليك';
+      return '<div class="msg callLog">'+(m.video?'🎥 مكالمة فيديو':'📞 مكالمة صوتية')+
+        '، '+who+'<div class="time" style="text-align:center">'+time+'</div></div>';
+    }
     let ticks='';
     if(m.from===myKey) ticks='<span class="ticks'+(m.seen?' read':'')+'">'+((m.seen||m.delivered)?'✓✓':'✓')+'</span>';
+    const del=m.from===myKey?'<button class="del" onclick="deleteMsg(\''+m._k+'\')">🗑️</button>':'';
     return '<div class="msg '+(m.from===myKey?'me':'other')+'">'+
       (m.img?'<img src="'+m.img+'">':'')+
       (m.vid?'<video src="'+m.vid+'" controls playsinline></video>':'')+
+      (m.file?'<a href="'+m.file+'" download="'+esc(m.fileName||'ملف')+'">📎 '+esc(m.fileName||'ملف')+'</a>':'')+
       esc(m.text||'')+
-      '<div class="time">'+new Date(m.time).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+ticks+'</div></div>';
+      '<div class="time">'+time+ticks+del+'</div></div>';
   }).join('');
   $('msgs').scrollTop=$('msgs').scrollHeight;
 }
@@ -523,7 +591,7 @@ function makePC(icePath){
   };
   pc.onicecandidate=e=>{ if(e.candidate) api(icePath,'POST',e.candidate.toJSON()); };
   pc.onconnectionstatechange=()=>{
-    if(pc&&(pc.connectionState==='failed')) pc.restartIce();
+    if(pc&&pc.connectionState==='failed') pc.restartIce();
   };
 }
 async function getMedia(video){
@@ -555,6 +623,7 @@ async function startCall(video){
     const offer=await pc.createOffer();
     await pc.setLocalDescription(offer);
     await api(callPath,'PUT',{from:myKey,fromName:me,video:video,offer:offer,status:'ringing',time:Date.now()});
+    api(thread(),'POST',{from:myKey,name:me,type:'call',video:video,text:'',time:Date.now()});
   }catch(e){ toast('اسمح للمايك والكاميرا الأول'); endCall(); }
 }
 async function checkIncoming(){
@@ -634,6 +703,7 @@ async function endCall(remote){
   }
   if(!n){ n=localStorage.getItem('yName')||''; p=localStorage.getItem('yPin')||''; }
   if(n&&p){ $('name').value=n; $('pin').value=p; login(); }
+  else showLogin();
 })();
 </script>
 </body>
