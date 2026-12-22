@@ -223,4 +223,15 @@ async function shareScreen(){if(sharingScreen){sharingScreen=false;if(window.And
 async function endCall(remote){stopSounds();sharingScreen=false;if(callPath&&!remote)await api(callPath,'DELETE');if(pc)pc.close();if(stream)stream.getTracks().forEach(t=>t.stop());pc=null;stream=null;inCall=false;callPath=null;$('callScreen').classList.remove('on');$('callScreen').classList.remove('mini');$('remote').srcObject=null;if(window.AndroidApp)AndroidApp.stopCall();}
 (function(){let n='',p='';if(window.AndroidApp&&AndroidApp.getLogin){const s=AndroidApp.getLogin();if(s){const parts=s.split('\n');n=parts[0];p=parts[1]||'';}}if(!n){n=localStorage.getItem('yName')||'';p=localStorage.getItem('yPin')||'';}if(n&&p){$('name').value=n;$('pin').value=p;login();}else showLogin();})();
 </script>
-</body></html>
+<script>
+setTimeout(function(){
+  if(!document.getElementById('splash').classList.contains('active')) return;
+  var n=localStorage.getItem('yName'), p=localStorage.getItem('yPin');
+  if(!n && window.AndroidApp && AndroidApp.getLogin){
+    var s=AndroidApp.getLogin();
+    if(s){ var a=s.split('\n'); n=a[0]; p=a[1]; }
+  }
+  if(n) enter(n,p||'');
+  else showLogin();
+},1200);
+           </script></body></html>
