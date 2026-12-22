@@ -361,4 +361,44 @@ sb.textContent='📤 ادعو صحابك للتطبيق';
 sb.onclick=shareApp;
 var ps=document.getElementById('pSettings');
 ps.insertBefore(sb,ps.firstChild);
-                               </script></body></html>
+                               </script><script>
+(function () {
+  function fixCall() {
+    // إيقاف الرنين وتشغيل صوت المكالمة عند الاتصال
+    if (document.body.innerText.includes('متصل')) {
+      document.querySelectorAll('audio, video').forEach(function (media) {
+        if (media.srcObject) {
+          if (media.paused) media.play().catch(function () {});
+        } else if (media.tagName === 'AUDIO') {
+          media.pause();
+          media.currentTime = 0;
+        }
+      });
+    }
+
+    // منع زرار مشاركة الشاشة من إسقاط المكالمة
+    document.querySelectorAll('button').forEach(function (button) {
+      if (button.dataset.shareFixed) return;
+
+      var text = (button.textContent || '') + (button.title || '');
+      if (text.includes('🖥') || text.includes('مشاركة الشاشة')) {
+        button.dataset.shareFixed = '1';
+        button.addEventListener('click', function (event) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          alert('مشاركة الشاشة لسه مش مدعومة في نسخة التطبيق');
+        }, true);
+      }
+    });
+  }
+
+  new MutationObserver(fixCall).observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true
+  });
+
+  setInterval(fixCall, 1000);
+  fixCall();
+})();
+      </script></body></html>
