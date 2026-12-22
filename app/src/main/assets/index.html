@@ -268,4 +268,97 @@ async function sendAI(){
   }
   wait.scrollIntoView();
 }
-           </script></body></html>
+           </script><script>
+// ===== 1) يفتح على آخر حاجة على طول =====
+setInterval(function(){
+  try{
+    if(!me) return;
+    var f=document.getElementById('friends').innerHTML;
+    if(f) localStorage.setItem('cacheFriends',f);
+    localStorage.setItem('cacheRequests',document.getElementById('requests').innerHTML);
+    if(targetKey){
+      var m=document.getElementById('msgs').innerHTML;
+      if(m) localStorage.setItem('cacheChat_'+targetKey,m);
+    }
+  }catch(e){}
+},3000);
+
+var _enter=enter;
+enter=function(n,p){
+  _enter(n,p);
+  try{
+    var f=localStorage.getItem('cacheFriends');
+    if(f && !document.getElementById('friends').innerHTML)
+      document.getElementById('friends').innerHTML=f;
+    var r=localStorage.getItem('cacheRequests');
+    if(r) document.getElementById('requests').innerHTML=r;
+  }catch(e){}
+  makeRecoveryCode();
+};
+
+var _openChat=openChat;
+openChat=function(k){
+  try{
+    if(allUsers[k]) _openChat(k);
+    else{ targetKey=k; document.getElementById('chatScreen').classList.add('on'); }
+    var m=localStorage.getItem('cacheChat_'+k);
+    if(m) document.getElementById('msgs').innerHTML=m;
+  }catch(e){ _openChat(k); }
+};
+
+// ===== 2) كود استرجاع الرقم السري =====
+async function makeRecoveryCode(){
+  try{
+    if(localStorage.getItem('recShown_'+myKey)) return;
+    var old=await api('/recovery/'+myKey);
+    if(old){ localStorage.setItem('recShown_'+myKey,'1'); return; }
+    var code='';
+    var chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for(var i=0;i<8;i++) code+=chars[Math.floor(Math.random()*chars.length)];
+    await api('/recovery/'+myKey,'PUT',code);
+    localStorage.setItem('recShown_'+myKey,'1');
+    await dlg('ده كود استرجاع حسابك لو نسيت الرقم السري. صوّره واحفظه في مكان أمان:\n\n'+code,'','حفظته');
+  }catch(e){}
+}
+
+async function forgotPin(){
+  var n=await dlg('اكتب اسمك المميز',true,'التالي');
+  if(!n) return;
+  n=n.trim();
+  var code=await dlg('اكتب كود الاسترجاع اللي حفظته',true,'التالي');
+  if(!code) return;
+  try{
+    var saved=await api('/recovery/'+key(n));
+    if(!saved || saved!==code.trim().toUpperCase())
+      return dlg('الكود غلط، أو الحساب ده ملوش كود استرجاع','','تمام');
+    var p=await dlg('اكتب رقم سري جديد، 4 أرقام على الأقل',true,'حفظ');
+    if(!p || p.trim().length<4) return dlg('الرقم قصير','','تمام');
+    await api('/users/'+key(n),'PATCH',{pin:p.trim()});
+    dlg('اتغيّر ✅ ادخل دلوقتي برقمك الجديد','','تمام');
+  }catch(e){ dlg('مفيش نت، جرّب وانت متصل','','تمام'); }
+}
+
+var fb=document.createElement('button');
+fb.className='small';
+fb.textContent='نسيت الرقم السري؟';
+fb.onclick=forgotPin;
+document.getElementById('login').appendChild(fb);
+
+// ===== 3) زرار مشاركة التطبيق =====
+function shareApp(){
+  var link='https://github.com/yla114768-glitch/Y-chat/releases/latest';
+  var text='نزّل تطبيق Y chat وكلمني عليه، من غير رقم تليفون:\n'+link;
+  if(navigator.share){ navigator.share({title:'Y chat',text:text}); }
+  else{
+    var a=document.createElement('a');
+    a.href='https://wa.me/?text='+encodeURIComponent(text);
+    a.click();
+  }
+}
+var sb=document.createElement('button');
+sb.className='full';
+sb.textContent='📤 ادعو صحابك للتطبيق';
+sb.onclick=shareApp;
+var ps=document.getElementById('pSettings');
+ps.insertBefore(sb,ps.firstChild);
+                               </script></body></html>
