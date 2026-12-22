@@ -1,271 +1,60 @@
 package com.youssef.ychat
 
-import android.Manifest
-import android.app.Activity
-import android.content.Context
+import android.app.*
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
-import android.net.Uri
+import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.HandlerThread
-import android.util.Base64
-import android.util.DisplayMetrics
-import android.webkit.*
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import java.io.ByteArrayOutputStream
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
 
-class MainActivity : AppCompatActivity() {
+class CallService : Service() {
 
-    private lateinit var webView: WebView
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingAction = ""
+    override fun onBind(intent: Intent?): IBinder? = null
 
-    private var projection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
-    private var captureThread: HandlerThread? = null
-    private var lastFrameTime = 0L
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val channelId = "calls"
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                channelId, "المكالمات", NotificationManager.IMPORTANCE_DEFAULT
+            )
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        readIntent(intent)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
 
-        val perms = mutableListOf(
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA
+        val openApp = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        if (Build.VERSION.SDK_INT >= 33) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Y chat")
+            .setContentText("المكالمة شغالة، دوس عشان ترجع")
+            .setSmallIcon(android.R.drawable.sym_call_outgoing)
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                1, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(1, notification)
         }
-        val need = perms.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (need.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, need.toTypedArray(), 1)
-        }
-
-        webView = WebView(this)
-        setContentView(webView)
-
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = true
-            allowContentAccess = true
-        }
-
-        webView.addJavascriptInterface(Bridge(), "AndroidApp")
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                runOnUiThread { request.grant(request.resources) }
-            }
-
-            override fun onShowFileChooser(
-                view: WebView,
-                callback: ValueCallback<Array<Uri>>,
-                params: FileChooserParams
-            ): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                startActivityForResult(params.createIntent(), 2)
-                return true
-            }
-        }
-        webView.webViewClient = WebViewClient()
-        webView.loadUrl("file:///android_asset/index.html")
-
-        val prefs = getSharedPreferences("ychat", Context.MODE_PRIVATE)
-        if ((prefs.getString("name", "") ?: "").isNotEmpty()) {
-            startNotify()
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        readIntent(intent)
-    }
-
-    private fun readIntent(intent: Intent?) {
-        val action = intent?.getStringExtra("action") ?: return
-        pendingAction = if (action == "open_chat") {
-            "open_chat:" + (intent.getStringExtra("chatKey") ?: "")
-        } else action
-    }
-
-    private fun startNotify() {
-        val i = Intent(this, NotifyService::class.java)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-    }
-
-    private fun startScreenCapture(resultCode: Int, data: Intent) {
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projection = manager.getMediaProjection(resultCode, data)
-        projection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                stopScreenCapture()
-            }
-        }, Handler(mainLooper))
-
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-        val width = (metrics.widthPixels / 2) and -2
-        val height = (metrics.heightPixels / 2) and -2
-        val density = metrics.densityDpi
-
-        captureThread = HandlerThread("screenCapture").apply { start() }
-        val handler = Handler(captureThread!!.looper)
-
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                val now = System.currentTimeMillis()
-                if (now - lastFrameTime < 200) return@setOnImageAvailableListener
-                lastFrameTime = now
-
-                val plane = image.planes[0]
-                val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
-                val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * width
-
-                var bitmap = Bitmap.createBitmap(
-                    width + rowPadding / pixelStride,
-                    height,
-                    Bitmap.Config.ARGB_8888
-                )
-                bitmap.copyPixelsFromBuffer(buffer)
-                if (rowPadding != 0) {
-                    val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-                    bitmap.recycle()
-                    bitmap = cropped
-                }
-
-                val out = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 45, out)
-                bitmap.recycle()
-                val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-
-                runOnUiThread {
-                    webView.evaluateJavascript(
-                        "window.onScreenFrame && onScreenFrame('data:image/jpeg;base64,$base64')",
-                        null
-                    )
-                }
-            } catch (e: Exception) {
-            } finally {
-                image.close()
-            }
-        }, handler)
-
-        virtualDisplay = projection?.createVirtualDisplay(
-            "YchatScreen",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            handler
-        )
-    }
-
-    private fun stopScreenCapture() {
-        try { virtualDisplay?.release() } catch (e: Exception) {}
-        try { imageReader?.close() } catch (e: Exception) {}
-        try { projection?.stop() } catch (e: Exception) {}
-        virtualDisplay = null
-        imageReader = null
-        projection = null
-        captureThread?.quitSafely()
-        captureThread = null
-    }
-
-    inner class Bridge {
-        @JavascriptInterface
-        fun startCall() {
-            val i = Intent(this@MainActivity, CallService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-        }
-
-        @JavascriptInterface
-        fun stopCall() {
-            runOnUiThread { stopScreenCapture() }
-            stopService(Intent(this@MainActivity, CallService::class.java))
-        }
-
-        @JavascriptInterface
-        fun startScreenShare() {
-            runOnUiThread {
-                val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                @Suppress("DEPRECATION")
-                startActivityForResult(manager.createScreenCaptureIntent(), 3)
-            }
-        }
-
-        @JavascriptInterface
-        fun stopScreenShare() {
-            runOnUiThread { stopScreenCapture() }
-        }
-
-        @JavascriptInterface
-        fun saveLogin(name: String, pin: String) {
-            getSharedPreferences("ychat", Context.MODE_PRIVATE).edit()
-                .putString("name", name).putString("pin", pin).apply()
-            runOnUiThread { startNotify() }
-        }
-
-        @JavascriptInterface
-        fun getLogin(): String {
-            val p = getSharedPreferences("ychat", Context.MODE_PRIVATE)
-            val n = p.getString("name", "") ?: ""
-            val pin = p.getString("pin", "") ?: ""
-            return if (n.isEmpty()) "" else n + "\n" + pin
-        }
-
-        @JavascriptInterface
-        fun clearLogin() {
-            getSharedPreferences("ychat", Context.MODE_PRIVATE).edit().clear().apply()
-            stopService(Intent(this@MainActivity, NotifyService::class.java))
-        }
-
-        @JavascriptInterface
-        fun getPendingAction(): String {
-            val a = pendingAction
-            pendingAction = ""
-            return a
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 2) {
-            val result = if (resultCode == Activity.RESULT_OK && data != null) {
-                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-            } else null
-            fileCallback?.onReceiveValue(result)
-            fileCallback = null
-        } else if (requestCode == 3 && resultCode == Activity.RESULT_OK && data != null) {
-            startScreenCapture(resultCode, data)
-        }
-    }
-
-    override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        return START_STICKY
     }
 }
