@@ -2,6 +2,7 @@ package com.youssef.ychat
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -40,6 +41,7 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
             allowContentAccess = true
@@ -79,6 +81,25 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun stopCall() {
             stopService(Intent(this@MainActivity, CallService::class.java))
+        }
+
+        @JavascriptInterface
+        fun saveLogin(name: String, pin: String) {
+            getSharedPreferences("ychat", Context.MODE_PRIVATE).edit()
+                .putString("name", name).putString("pin", pin).apply()
+        }
+
+        @JavascriptInterface
+        fun getLogin(): String {
+            val p = getSharedPreferences("ychat", Context.MODE_PRIVATE)
+            val n = p.getString("name", "") ?: ""
+            val pin = p.getString("pin", "") ?: ""
+            return if (n.isEmpty()) "" else n + "\n" + pin
+        }
+
+        @JavascriptInterface
+        fun clearLogin() {
+            getSharedPreferences("ychat", Context.MODE_PRIVATE).edit().clear().apply()
         }
     }
 
