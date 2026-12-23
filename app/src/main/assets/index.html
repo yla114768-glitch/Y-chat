@@ -177,7 +177,7 @@ async function register(){const n=$('name').value.trim(),p=$('pin').value.trim()
 async function login(){const n=$('name').value.trim(),p=$('pin').value.trim();if(!n||!p){showLogin();return;}const u=await api('/users/'+key(n));if(!u){showLogin();return show('الحساب ده مش موجود');}if(u.pin!==p){showLogin();return show('الرقم السري غلط');}enter(n,p);}
 function showLogin(){$('splash').classList.remove('active');if(!me)$('login').classList.add('active');}
 function enter(n,p){me=n;myKey=key(n);localStorage.setItem('yName',n);localStorage.setItem('yPin',p);if(window.AndroidApp&&AndroidApp.saveLogin)AndroidApp.saveLogin(n,p);$('splash').classList.remove('active');$('login').classList.remove('active');$('home').classList.add('active');$('myName').textContent=n;$('setName').textContent=n;refresh();heartbeat();setInterval(heartbeat,8000);setInterval(refresh,6000);setInterval(checkIncoming,2500);setInterval(loadMsgs,2000);setInterval(checkPending,1500);}
-async function checkPending(){if(!window.AndroidApp||!AndroidApp.getPendingAction)return;const a=AndroidApp.getPendingAction();if(!a)return;if(a==='accept_call'){await checkIncoming();if(incData)acceptCall();}else if(a.startsWith('open_chat:')){const k=a.slice(10);if(!allUsers[k])await refresh();if(allUsers[k])openChat(k);}}
+async function checkPending(){if(!window.AndroidApp||!AndroidApp.getPendingAction)return;const a=AndroidApp.getPendingAction();if(!a)return;if(a==='accept_call'){await checkIncoming();if(incData)acceptCall();}else if(a==='open_call'){if(inCall){$('callScreen').classList.remove('mini');$('callScreen').classList.add('on');}}else if(a.startsWith('open_chat:')){const k=a.slice(10);if(!allUsers[k])await refresh();if(allUsers[k])openChat(k);}}
 function heartbeat(){if(me)api('/users/'+myKey,'PATCH',{online:Date.now()});}
 function show(t){$('msg').textContent=t;}
 function logout(){localStorage.removeItem('yName');localStorage.removeItem('yPin');if(window.AndroidApp&&AndroidApp.clearLogin)AndroidApp.clearLogin();location.reload();}
@@ -245,7 +245,7 @@ setTimeout(function(){
   if(n) enter(n,p||'');
   else showLogin();
 },1200);
-           </script><script>
+</script><script>
 var aiHistory=[{role:'system',content:'انت Y AI، مساعد ودود في تطبيق دردشة. رد بنفس لغة اللي بيكلمك، وباختصار على قد السؤال.'}];
 function aiBubble(text,cls){
   var d=document.createElement('div');
@@ -279,7 +279,7 @@ async function sendAI(){
   }
   wait.scrollIntoView();
 }
-           </script><script>
+</script><script>
 // ===== 1) يفتح على آخر حاجة على طول =====
 setInterval(function(){
   try{
@@ -372,44 +372,4 @@ sb.textContent='📤 ادعو صحابك للتطبيق';
 sb.onclick=shareApp;
 var ps=document.getElementById('pSettings');
 ps.insertBefore(sb,ps.firstChild);
-                               </script><script>
-(function () {
-  function fixCall() {
-    // إيقاف الرنين وتشغيل صوت المكالمة عند الاتصال
-    if (document.body.innerText.includes('متصل')) {
-      document.querySelectorAll('audio, video').forEach(function (media) {
-        if (media.srcObject) {
-          if (media.paused) media.play().catch(function () {});
-        } else if (media.tagName === 'AUDIO') {
-          media.pause();
-          media.currentTime = 0;
-        }
-      });
-    }
-
-    // منع زرار مشاركة الشاشة من إسقاط المكالمة
-    document.querySelectorAll('button').forEach(function (button) {
-      if (button.dataset.shareFixed) return;
-
-      var text = (button.textContent || '') + (button.title || '');
-      if (text.includes('🖥') || text.includes('مشاركة الشاشة')) {
-        button.dataset.shareFixed = '1';
-        button.addEventListener('click', function (event) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          alert('مشاركة الشاشة لسه مش مدعومة في نسخة التطبيق');
-        }, true);
-      }
-    });
-  }
-
-  new MutationObserver(fixCall).observe(document.body, {
-    childList: true,
-    subtree: true,
-    characterData: true
-  });
-
-  setInterval(fixCall, 1000);
-  fixCall();
-})();
-      </script></body></html>
+</script></body></html>
