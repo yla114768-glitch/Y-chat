@@ -46,12 +46,6 @@ class CallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val restartIntent = PendingIntent.getService(
-            this, 2,
-            Intent(this, CallService::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val person = Person.Builder().setName("Y-chat").setImportant(true).build()
 
         val notification: Notification = NotificationCompat.Builder(this, "call")
@@ -59,7 +53,6 @@ class CallService : Service() {
             .setContentText("المكالمة شغالة")
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentIntent(openIntent)
-            .setDeleteIntent(restartIntent)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setStyle(
