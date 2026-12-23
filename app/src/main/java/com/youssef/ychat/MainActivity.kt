@@ -112,12 +112,42 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         }
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                return handleUrl(request.url.toString())
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                return handleUrl(url)
+            }
+        }
         webView.loadUrl("file:///android_asset/index.html")
 
         val prefs = getSharedPreferences("ychat", Context.MODE_PRIVATE)
         if ((prefs.getString("name", "") ?: "").isNotEmpty()) {
             startNotify()
+        }
+    }
+
+    private fun handleUrl(url: String): Boolean {
+        if (url.startsWith("file://")) return false
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            true
+        } catch (e: Exception) {
+            if (url.startsWith("whatsapp://")) {
+                try {
+                    val text = Uri.parse(url).getQueryParameter("text") ?: ""
+                    startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://wa.me/?text=" + Uri.encode(text))
+                        )
+                    )
+                } catch (e2: Exception) {}
+            }
+            true
         }
     }
 
