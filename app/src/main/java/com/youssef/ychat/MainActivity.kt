@@ -1,10 +1,11 @@
-
 package com.youssef.ychat
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -38,9 +39,35 @@ class MainActivity : AppCompatActivity() {
     private var captureThread: HandlerThread? = null
     private var lastFrameTime = 0L
 
+    private val endCallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            stopScreenCapture()
+            if (::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "try{if(typeof endCall==='function')endCall();" +
+                    "else if(typeof hangUp==='function')hangUp();" +
+                    "else if(typeof closeCall==='function')closeCall();}catch(e){}" +
+                    "try{inCall=false;}catch(e){}" +
+                    "document.querySelectorAll('video,audio').forEach(function(v){" +
+                    "try{if(v.srcObject){v.srcObject.getTracks().forEach(function(t){t.stop();});v.srcObject=null;}}catch(e){}});" +
+                    "var cs=document.getElementById('callScreen');" +
+                    "if(cs){cs.classList.remove('on');cs.classList.remove('mini');}",
+                    null
+                )
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         readIntent(intent)
+
+        val filter = IntentFilter("com.youssef.ychat.END_CALL")
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(endCallReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(endCallReceiver, filter)
+        }
 
         val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
@@ -92,6 +119,11 @@ class MainActivity : AppCompatActivity() {
         if ((prefs.getString("name", "") ?: "").isNotEmpty()) {
             startNotify()
         }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(endCallReceiver) } catch (e: Exception) {}
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
