@@ -34,7 +34,7 @@
             android:name=".CallService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="microphone|camera" />
+            android:foregroundServiceType="microphone|camera|mediaProjection" />
 
         <service
             android:name=".NotifyService"
