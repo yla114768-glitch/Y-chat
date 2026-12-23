@@ -11,6 +11,11 @@ class CallService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // التطبيق اتمسح من الأخيرة، المكالمة تفضل شغالة
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val channelId = "calls"
         if (Build.VERSION.SDK_INT >= 26) {
@@ -61,6 +66,22 @@ class CallService : Service() {
         } else {
             startForeground(1, notification)
         }
+
+        when (intent?.getStringExtra("cmd")) {
+            "native_caller" -> NativeCall.startCaller(
+                this,
+                intent.getStringExtra("myKey") ?: "",
+                intent.getStringExtra("myName") ?: "",
+                intent.getStringExtra("peerKey") ?: ""
+            )
+            "native_callee" -> NativeCall.startCallee(
+                this,
+                intent.getStringExtra("myKey") ?: ""
+            )
+            "native_mute" -> NativeCall.toggleMute()
+            "native_end" -> NativeCall.end()
+        }
+
         return START_STICKY
     }
 }
