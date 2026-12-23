@@ -204,7 +204,33 @@ async function loadMsgs(){if(!targetKey||!$('chatScreen').classList.contains('on
 let aiHist=[];
 function openAI(){$('aiScreen').classList.add('on');if(!aiHist.length)aiAdd('أهلًا بيك 👋 أنا Y AI، اسألني أي حاجة','other');}
 function aiAdd(t,c){$('aiMsgs').innerHTML+='<div class="msg '+c+'">'+esc(t)+'</div>';$('aiMsgs').scrollTop=$('aiMsgs').scrollHeight;}
-async function sendAI(){const t=$('aiText').value.trim();if(!t)return;$('aiText').value='';aiAdd(t,'me');aiHist.push('المستخدم: '+t);aiAdd('بيفكر... 🤔','other');try{const prompt='انت Y AI مساعد ذكي بيرد بالعربي المصري باختصار.\n'+aiHist.slice(-8).join('\n')+'\nY AI:';const r=await fetch('https://text.pollinations.ai/'+encodeURIComponent(prompt));const ans=(await r.text()).trim()||'معرفتش أرد، جرب تاني';$('aiMsgs').lastChild.remove();aiAdd(ans,'other');aiHist.push('Y AI: '+ans);}catch(e){$('aiMsgs').lastChild.remove();aiAdd('في مشكلة في النت، جرب تاني','other');}}
+async function sendAI(){
+  const t=$('aiText').value.trim();if(!t)return;
+  $('aiText').value='';aiAdd(t,'me');
+  aiHist.push({role:'user',content:t});
+  aiAdd('بيفكر... 🤔','other');
+  const msgs=[{role:'system',content:'انت Y AI، مساعد ودود. رد بالعربي المصري وباختصار.'}].concat(aiHist.slice(-8));
+  const urls=[
+    'https://api.apifreetiergemini.com/v1/chat/completions',
+    'https://api.apifreeopenaikey.com/v1/chat/completions',
+    'https://api.apideepseekfreekey.com/v1/chat/completions'
+  ];
+  let ans='',err='';
+  for(const u of urls){
+    try{
+      const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({model:'free-ai',messages:msgs,max_tokens:600})});
+      if(!r.ok){err=r.status;continue;}
+      const j=await r.json();
+      ans=(j.choices&&j.choices[0]&&j.choices[0].message.content||'').trim();
+      if(ans)break;
+    }catch(e){err=e.message;}
+  }
+  $('aiMsgs').lastChild.remove();
+  if(!ans)ans='الخدمة واقعة دلوقتي ('+err+')، جرب كمان شوية';
+  aiAdd(ans,'other');
+  aiHist.push({role:'assistant',content:ans});
+}
 async function makeStatus(){const t=await dlg('اكتب حالتك (سيبها فاضية لو عايز صورة)',true,'نشر');if(t===null)return;if(t.trim()){await api('/statuses','POST',{from:myKey,name:me,text:t.trim(),time:Date.now()});loadUpdates();}else{const inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.onchange=()=>compress(inp.files[0],800,.65,async d=>{await api('/statuses','POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});loadUpdates();});inp.click();}}
 async function makeChannel(){const n=((await dlg('اسم القناة',true,'إنشاء'))||'').trim();if(n.length<3)return;const k=key('ch_'+n);if(await api('/channels/'+k))return toast('في قناة بالاسم ده');await api('/channels/'+k,'PUT',{name:n,owner:myKey,ownerName:me,time:Date.now()});await api('/channelMembers/'+k+'/'+myKey,'PUT',true);loadUpdates();}
 async function loadUpdates(){if(!me)return;const st=await api('/statuses')||{};const list=Object.values(st).filter(s=>Date.now()-s.time<86400000&&(s.from===myKey||myFriends[s.from])&&!myBlocked[s.from]).sort((a,b)=>b.time-a.time);$('statuses').innerHTML=list.length?'<div class="sec">الحالات</div>':'';list.forEach(s=>{$('statuses').innerHTML+='<div class="row"><div class="avatar">'+avatar(allUsers[s.from],s.from)+'</div><div class="grow"><b>'+esc(s.name)+'</b><br>'+esc(s.text||'')+(s.img?'<img class="statusImg" src="'+s.img+'">':'')+'</div></div>';});const chs=await api('/channels')||{};$('channels').innerHTML='';for(const k in chs){const members=await api('/channelMembers/'+k)||{};$('channels').innerHTML+='<div class="row"><div class="avatar">📢</div><div class="grow">'+esc(chs[k].name)+'<br><small style="color:#a78bfa">بواسطة '+esc(chs[k].ownerName)+'</small></div>'+(members[myKey]?'<button onclick="openChannel(\''+k+'\')">فتح</button>':'<button onclick="joinChannel(\''+k+'\')">انضمام</button>')+'</div>';}}
@@ -245,40 +271,6 @@ setTimeout(function(){
   if(n) enter(n,p||'');
   else showLogin();
 },1200);
-</script><script>
-var aiHistory=[{role:'system',content:'انت Y AI، مساعد ودود في تطبيق دردشة. رد بنفس لغة اللي بيكلمك، وباختصار على قد السؤال.'}];
-function aiBubble(text,cls){
-  var d=document.createElement('div');
-  d.className='msg '+cls;
-  d.textContent=text;
-  document.getElementById('aiMsgs').appendChild(d);
-  d.scrollIntoView();
-  return d;
-}
-async function sendAI(){
-  var inp=document.getElementById('aiText');
-  var t=inp.value.trim();
-  if(!t) return;
-  inp.value='';
-  aiBubble(t,'me');
-  aiHistory.push({role:'user',content:t});
-  var wait=aiBubble('بيفكر...','other');
-  try{
-    var r=await fetch('https://api.keyapiaifree.com/v1/chat/completions',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({model:'free-ai',messages:aiHistory})
-    });
-    if(!r.ok) throw new Error(r.status);
-    var j=await r.json();
-    var ans=j.choices[0].message.content;
-    wait.textContent=ans;
-    aiHistory.push({role:'assistant',content:ans});
-  }catch(e){
-    wait.textContent='حصلت مشكلة ('+e.message+')، استنى ثواني وجرّب تاني';
-  }
-  wait.scrollIntoView();
-}
 </script><script>
 // ===== 1) يفتح على آخر حاجة على طول =====
 setInterval(function(){
