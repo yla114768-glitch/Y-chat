@@ -1,4 +1,3 @@
-
 package com.youssef.ychat
 
 import android.app.*
@@ -33,12 +32,20 @@ class CallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val reshowIntent = Intent(this, CallService::class.java)
+        val reshow = PendingIntent.getService(
+            this, 1, reshowIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Y chat")
             .setContentText("المكالمة شغالة، دوس عشان ترجع")
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentIntent(openApp)
+            .setDeleteIntent(reshow)
             .setOngoing(true)
+            .setAutoCancel(false)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
