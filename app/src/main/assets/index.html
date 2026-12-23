@@ -388,4 +388,118 @@ setInterval(function(){
   var show=(typeof inCall!=='undefined'&&inCall)&&(cs.classList.contains('mini')||!cs.classList.contains('on'));
   backCallBtn.style.display=show?'block':'none';
 },500);
-</script></body></html>
+</script><script>
+// المكالمة الصوتية على المحرك الأصلي
+var nativeCall=false;
+var nativeMuted=false;
+var nativeStartTime=0;
+
+var _startCall=startCall;
+startCall=async function(video){
+  if(!video&&window.AndroidApp&&AndroidApp.startNativeCaller){
+    nativeCall=true;
+    nativeMuted=false;
+    nativeStartTime=Date.now();
+    role='caller';
+    inCall=true;
+    callPath='/calls/'+targetKey;
+    document.getElementById('callScreen').classList.remove('mini');
+    document.getElementById('callScreen').classList.add('on');
+    document.getElementById('local').style.display='none';
+    document.getElementById('callInfo').textContent='بيتصل بـ '+target+'...';
+    document.getElementById('muteBtn').textContent='🎤';
+    startRingback();
+    AndroidApp.startNativeCaller(myKey,me,targetKey);
+    api(thread(),'POST',{from:myKey,name:me,type:'call',video:false,text:'',time:Date.now()});
+    return;
+  }
+  return _startCall(video);
+};
+
+var _acceptCall=acceptCall;
+acceptCall=async function(){
+  if(incData&&!incData.video&&window.AndroidApp&&AndroidApp.startNativeCallee){
+    stopSounds();
+    document.getElementById('incoming').classList.remove('on');
+    nativeCall=true;
+    nativeMuted=false;
+    nativeStartTime=Date.now();
+    role='callee';
+    inCall=true;
+    callPath='/calls/'+myKey;
+    document.getElementById('callScreen').classList.remove('mini');
+    document.getElementById('callScreen').classList.add('on');
+    document.getElementById('local').style.display='none';
+    document.getElementById('callInfo').textContent='متصل مع '+incData.fromName+' ✅';
+    document.getElementById('muteBtn').textContent='🎤';
+    AndroidApp.startNativeCallee(myKey);
+    return;
+  }
+  return _acceptCall();
+};
+
+var _toggleMute=toggleMute;
+toggleMute=function(){
+  if(nativeCall&&window.AndroidApp&&AndroidApp.toggleNativeMute){
+    AndroidApp.toggleNativeMute();
+    nativeMuted=!nativeMuted;
+    document.getElementById('muteBtn').textContent=nativeMuted?'🔇':'🎤';
+    return;
+  }
+  return _toggleMute();
+};
+
+function closeNativeUI(){
+  nativeCall=false;
+  inCall=false;
+  stopSounds();
+  document.getElementById('callScreen').classList.remove('on');
+  document.getElementById('callScreen').classList.remove('mini');
+  localStorage.removeItem('callSession');
+  window.rejoinSession=null;
+}
+
+var _endCall2=endCall;
+endCall=function(remote){
+  if(nativeCall){
+    closeNativeUI();
+    if(!remote&&window.AndroidApp&&AndroidApp.endNativeCall)AndroidApp.endNativeCall();
+    return;
+  }
+  return _endCall2(remote);
+};
+
+// متابعة حالة المكالمة الأصلية
+setInterval(async function(){
+  try{
+    if(!nativeCall||!callPath) return;
+    var c=await api(callPath);
+    if(!c){
+      if(Date.now()-nativeStartTime>6000) closeNativeUI();
+      return;
+    }
+    if(c.status==='accepted'){
+      stopSounds();
+      document.getElementById('callInfo').textContent='متصل ✅';
+    }
+  }catch(e){}
+},2000);
+
+// الرجوع من الإشعار والمكالمة الأصلية لسه شغالة
+var _openCallOrRejoin=window.openCallOrRejoin;
+window.openCallOrRejoin=async function(){
+  if(window.AndroidApp&&AndroidApp.isNativeCallActive&&AndroidApp.isNativeCallActive()){
+    nativeCall=true;
+    inCall=true;
+    var s=null;
+    try{s=JSON.parse(localStorage.getItem('callSession')||'null');}catch(e){}
+    if(s){targetKey=s.peerKey;target=s.peerName;callPath=s.callPath;}
+    var cs=document.getElementById('callScreen');
+    cs.classList.remove('mini');
+    cs.classList.add('on');
+    document.getElementById('callInfo').textContent='متصل ✅';
+    return;
+  }
+  if(_openCallOrRejoin) return _openCallOrRejoin();
+};
+                          </script></body></html>
