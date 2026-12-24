@@ -157,6 +157,10 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const key=n=>btoa(unescape(encodeURIComponent(n))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
 const api=(p,m,body)=>fetch(B+p+'.json',{method:m||'GET',body:body!==undefined?JSON.stringify(body):undefined}).then(r=>r.json());
+const apiLast=(p,n)=>fetch(B+p+'.json?orderBy="$key"&limitToLast='+n).then(r=>r.json());
+const apiShallow=p=>fetch(B+p+'.json?shallow=true').then(r=>r.json());
+function cacheGet(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}}
+function cacheSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 let audioCtx=null,ringTimer=null,ringbackTimer=null;
 function initAudio(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume();}
 document.addEventListener('click',initAudio);
@@ -171,36 +175,67 @@ function dlgDone(v){$('dlgWrap').classList.remove('on');if(dlgResolve)dlgResolve
 $('dlgOk').onclick=()=>dlgDone($('dlgInput').style.display==='block'?$('dlgInput').value:true);
 $('dlgCancel').onclick=()=>dlgDone($('dlgInput').style.display==='block'?null:false);
 function toast(t){$('toast').textContent=t;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',2200);}
-let me='',myKey='',allUsers={},myFriends={},myBlocked={},sentReqs={},unread={},prevUnread=-1;
+let me='',myKey='',allUsers=cacheGet('cacheUsers',{}),myFriends={},myBlocked={},sentReqs={},unread={},prevUnread=-1;
 let target='',targetKey='',curChannel='',lastSig='';
+let lastUpdatesFetch=0,curMsgs=[],curMsgsThread='';
+let cacheStatuses=cacheGet('cacheStatuses',{}),cacheChannels=cacheGet('cacheChannels',{});
 async function register(){const n=$('name').value.trim(),p=$('pin').value.trim();if(n.length<3||p.length<4)return show('اسم 3 حروف على الأقل ورقم سري 4 على الأقل');if(await api('/users/'+key(n)))return show('الاسم ده مستخدم، اختار غيره');await api('/users/'+key(n),'PUT',{name:n,pin:p,photo:'',photoPrivacy:'public',online:Date.now()});enter(n,p);}
-async function login(){const n=$('name').value.trim(),p=$('pin').value.trim();if(!n||!p){showLogin();return;}const u=await api('/users/'+key(n));if(!u){showLogin();return show('الحساب ده مش موجود');}if(u.pin!==p){showLogin();return show('الرقم السري غلط');}enter(n,p);}
+async function login(){const n=$('name').value.trim(),p=$('pin').value.trim();if(!n||!p){showLogin();return;}const u=await api('/users/'+key(n));if(!u){showLogin();return show('الحساب ده مش موجود');}if(u.pin!==p){showLogin();return show('الرقم السري غلط');}allUsers[key(n)]=u;cacheSet('cacheUsers',allUsers);enter(n,p);}
 function showLogin(){$('splash').classList.remove('active');if(!me)$('login').classList.add('active');}
-function enter(n,p){me=n;myKey=key(n);localStorage.setItem('yName',n);localStorage.setItem('yPin',p);if(window.AndroidApp&&AndroidApp.saveLogin)AndroidApp.saveLogin(n,p);$('splash').classList.remove('active');$('login').classList.remove('active');$('home').classList.add('active');$('myName').textContent=n;$('setName').textContent=n;refresh();heartbeat();setInterval(heartbeat,8000);setInterval(refresh,6000);setInterval(checkIncoming,2500);setInterval(loadMsgs,2000);setInterval(checkPending,1500);}
+function enter(n,p){me=n;myKey=key(n);localStorage.setItem('yName',n);localStorage.setItem('yPin',p);if(window.AndroidApp&&AndroidApp.saveLogin)AndroidApp.saveLogin(n,p);$('splash').classList.remove('active');$('login').classList.remove('active');$('home').classList.add('active');$('myName').textContent=n;$('setName').textContent=n;refresh();heartbeat();setInterval(heartbeat,30000);setInterval(refresh,20000);setInterval(checkIncoming,5000);setInterval(loadMsgs,4000);setInterval(checkPending,1500);}
 async function checkPending(){if(!window.AndroidApp||!AndroidApp.getPendingAction)return;const a=AndroidApp.getPendingAction();if(!a)return;if(a==='accept_call'){await checkIncoming();if(incData)acceptCall();}else if(a==='open_call'){if(inCall){$('callScreen').classList.remove('mini');$('callScreen').classList.add('on');}}else if(a.startsWith('open_chat:')){const k=a.slice(10);if(!allUsers[k])await refresh();if(allUsers[k])openChat(k);}}
-function heartbeat(){if(me)api('/users/'+myKey,'PATCH',{online:Date.now()});}
+function heartbeat(){if(me&&!document.hidden)api('/users/'+myKey,'PATCH',{online:Date.now()});}
 function show(t){$('msg').textContent=t;}
 function logout(){localStorage.removeItem('yName');localStorage.removeItem('yPin');if(window.AndroidApp&&AndroidApp.clearLogin)AndroidApp.clearLogin();location.reload();}
 function canSeePhoto(u,k){if(!u||!u.photo)return false;if(k===myKey)return true;if(u.photoPrivacy==='private')return false;if(u.photoPrivacy==='friends')return!!myFriends[k];return true;}
 function avatar(u,k){return canSeePhoto(u,k)?'<img src="'+u.photo+'">':esc((u&&u.name||'؟')[0]);}
 function threadWith(k){return'/dms/'+[myKey,k].sort().join('_');}
-async function refresh(){if(!me)return;allUsers=await api('/users')||{};myFriends=await api('/friends/'+myKey)||{};myBlocked=await api('/blocked/'+myKey)||{};sentReqs=await api('/sent/'+myKey)||{};const mine=allUsers[myKey];if(mine){$('setAvatar').innerHTML=avatar(mine,myKey);$('photoPrivacy').value=mine.photoPrivacy||'public';}unread={};for(const k in myFriends){if(myBlocked[k])continue;const d=await api(threadWith(k));if(d)unread[k]=Object.values(d).filter(m=>m.from!==myKey&&!m.seen&&m.type!=='call').length;}const tot=Object.values(unread).reduce((a,b)=>a+b,0);if(prevUnread>=0&&tot>prevUnread&&!$('chatScreen').classList.contains('on')){playDing();if(navigator.vibrate)navigator.vibrate(200);}prevUnread=tot;const reqs=await api('/requests/'+myKey)||{};$('requests').innerHTML=Object.keys(reqs).length?'<div class="sec">طلبات صداقة</div>':'';for(const k in reqs){if(myBlocked[k])continue;$('requests').innerHTML+='<div class="row"><div class="avatar">'+avatar(allUsers[k],k)+'</div><div class="grow">'+esc(reqs[k].name)+'</div><button onclick="acceptReq(\''+k+'\')">قبول</button><button class="reject" onclick="rejectReq(\''+k+'\')">رفض</button></div>';}$('friends').innerHTML='';const fk=Object.keys(myFriends).filter(k=>!myBlocked[k]).sort((a,b)=>(unread[b]||0)-(unread[a]||0));if(!fk.length)$('friends').innerHTML='<div class="empty">مفيش أصدقاء لسه<br>ابحث عن حد باسمه المميز وابعتله طلب</div>';fk.forEach(k=>{const u=allUsers[k];if(!u)return;const on=Date.now()-(u.online||0)<20000;$('friends').innerHTML+='<div class="row"><div class="avatar">'+avatar(u,k)+'</div><div class="grow">'+esc(u.name)+(on?' 🟢':'')+(unread[k]?'<span class="badge">'+unread[k]+'</span>':'')+'</div><button onclick="openChat(\''+k+'\')">دردشة</button></div>';});$('blocked').innerHTML=Object.keys(myBlocked).map(k=>'<div class="row"><div class="avatar">'+avatar(allUsers[k],k)+'</div><div class="grow">'+esc(myBlocked[k])+'</div><button onclick="unblock(\''+k+'\')">فك الحظر</button></div>').join('')||'<div class="empty">مفيش حد محظور</div>';loadUpdates();if($('search').value.trim())searchUsers();}
+async function syncUsers(){
+  const keys=await apiShallow('/users')||{};
+  let changed=false;
+  for(const k in allUsers)if(!keys[k]){delete allUsers[k];changed=true;}
+  for(const k in keys)if(!allUsers[k]){const u=await api('/users/'+k);if(u){allUsers[k]=u;changed=true;}}
+  if(changed)cacheSet('cacheUsers',allUsers);
+}
+async function refresh(){if(!me||document.hidden)return;await syncUsers();myFriends=await api('/friends/'+myKey)||{};myBlocked=await api('/blocked/'+myKey)||{};sentReqs=await api('/sent/'+myKey)||{};const mine=allUsers[myKey];if(mine){$('setAvatar').innerHTML=avatar(mine,myKey);$('photoPrivacy').value=mine.photoPrivacy||'public';}unread={};for(const k in myFriends){if(myBlocked[k])continue;const on=await api('/users/'+k+'/online');if(allUsers[k])allUsers[k].online=on;const cached=cacheGet('msgs_'+threadWith(k),[]);const seenKeys={};cached.forEach(m=>seenKeys[m._k]=1);const d=await apiLast(threadWith(k),5);unread[k]=cached.filter(m=>m.from!==myKey&&!m.seen&&m.type!=='call').length;if(d)for(const mk in d)if(!seenKeys[mk]&&d[mk].from!==myKey&&!d[mk].seen&&d[mk].type!=='call')unread[k]++;}const tot=Object.values(unread).reduce((a,b)=>a+b,0);if(prevUnread>=0&&tot>prevUnread&&!$('chatScreen').classList.contains('on')){playDing();if(navigator.vibrate)navigator.vibrate(200);}prevUnread=tot;const reqs=await api('/requests/'+myKey)||{};$('requests').innerHTML=Object.keys(reqs).length?'<div class="sec">طلبات صداقة</div>':'';for(const k in reqs){if(myBlocked[k])continue;$('requests').innerHTML+='<div class="row"><div class="avatar">'+avatar(allUsers[k],k)+'</div><div class="grow">'+esc(reqs[k].name)+'</div><button onclick="acceptReq(\''+k+'\')">قبول</button><button class="reject" onclick="rejectReq(\''+k+'\')">رفض</button></div>';}$('friends').innerHTML='';const fk=Object.keys(myFriends).filter(k=>!myBlocked[k]).sort((a,b)=>(unread[b]||0)-(unread[a]||0));if(!fk.length)$('friends').innerHTML='<div class="empty">مفيش أصدقاء لسه<br>ابحث عن حد باسمه المميز وابعتله طلب</div>';fk.forEach(k=>{const u=allUsers[k];if(!u)return;const on=Date.now()-(u.online||0)<45000;$('friends').innerHTML+='<div class="row"><div class="avatar">'+avatar(u,k)+'</div><div class="grow">'+esc(u.name)+(on?' 🟢':'')+(unread[k]?'<span class="badge">'+unread[k]+'</span>':'')+'</div><button onclick="openChat(\''+k+'\')">دردشة</button></div>';});$('blocked').innerHTML=Object.keys(myBlocked).map(k=>'<div class="row"><div class="avatar">'+avatar(allUsers[k],k)+'</div><div class="grow">'+esc(myBlocked[k])+'</div><button onclick="unblock(\''+k+'\')">فك الحظر</button></div>').join('')||'<div class="empty">مفيش حد محظور</div>';loadUpdates();if($('search').value.trim())searchUsers();}
 function searchUsers(){const q=$('search').value.trim(),box=$('results');box.innerHTML='';if(!q)return;Object.entries(allUsers).filter(([k,u])=>k!==myKey&&u.name.includes(q)).forEach(([k,u])=>{let btn;if(myBlocked[k])btn='<button onclick="unblock(\''+k+'\')">فك الحظر</button>';else if(myFriends[k])btn='<button onclick="openChat(\''+k+'\')">دردشة</button>';else if(sentReqs[k])btn='<button class="reject">بانتظار القبول</button>';else btn='<button onclick="sendReq(\''+k+'\')">إضافة صديق</button>';box.innerHTML+='<div class="row"><div class="avatar">'+avatar(u,k)+'</div><div class="grow">'+esc(u.name)+(myBlocked[k]?' 🚫':'')+'</div>'+btn+'</div>';});if(!box.innerHTML)box.innerHTML='<div class="empty">مفيش حد بالاسم ده</div>';}
 async function sendReq(k){await api('/requests/'+k+'/'+myKey,'PUT',{name:me,time:Date.now()});await api('/sent/'+myKey+'/'+k,'PUT',true);refresh();}
 async function acceptReq(k){await api('/friends/'+myKey+'/'+k,'PUT',true);await api('/friends/'+k+'/'+myKey,'PUT',true);await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');refresh();}
 async function rejectReq(k){await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');refresh();}
 function thread(){return threadWith(targetKey);}
-function openChat(k){targetKey=k;target=allUsers[k].name;lastSig='';$('chatTitle').textContent=target;$('chatAvatar').innerHTML=avatar(allUsers[k],k);$('chatScreen').classList.add('on');loadMsgs();}
+function openChat(k){targetKey=k;target=allUsers[k].name;lastSig='';curMsgsThread=thread();curMsgs=cacheGet('msgs_'+curMsgsThread,[]);$('chatTitle').textContent=target;$('chatAvatar').innerHTML=avatar(allUsers[k],k);$('chatScreen').classList.add('on');renderMsgs(curMsgs);loadMsgs();}
 function closeChat(){$('chatScreen').classList.remove('on');targetKey='';refresh();}
 async function blockUser(){if(!await dlg('تحظر '+target+'؟ مش هيقدر يبعتلك ولا يرن عليك.','','حظر'))return;await api('/blocked/'+myKey+'/'+targetKey,'PUT',target);closeChat();refresh();toast('اتحظر 🚫');}
 async function unblock(k){await api('/blocked/'+myKey+'/'+k,'DELETE');await refresh();toast('اتفك الحظر ✅');}
-async function sendMsg(){const t=$('text').value.trim();if(!t)return;$('text').value='';await api(thread(),'POST',{from:myKey,name:me,text:t,time:Date.now()});loadMsgs();}
-async function deleteMsg(k){if(!await dlg('تمسح الرسالة دي عندك وعنده؟','','مسح'))return;await api(thread()+'/'+k,'DELETE');lastSig='';loadMsgs();toast('اتمسحت 🗑️');}
+async function sendMsg(){const t=$('text').value.trim();if(!t)return;$('text').value='';await api(thread(),'POST',{from:myKey,name:me,text:t,time:Date.now()});loadMsgs(true);}
+async function deleteMsg(k){if(!await dlg('تمسح الرسالة دي عندك وعنده؟','','مسح'))return;await api(thread()+'/'+k,'DELETE');curMsgs=curMsgs.filter(m=>m._k!==k);cacheSet('msgs_'+thread(),curMsgs);lastSig='';renderMsgs(curMsgs);toast('اتمسحت 🗑️');}
 function compress(file,max,q,cb){const img=new Image();img.onload=()=>{const s=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=img.width*s;c.height=img.height*s;c.getContext('2d').drawImage(img,0,0,c.width,c.height);cb(c.toDataURL('image/jpeg',q));};img.src=URL.createObjectURL(file);}
-function sendFile(inp){const f=inp.files[0];inp.value='';if(!f)return;if(f.type.startsWith('image/')){compress(f,800,.65,async d=>{await api(thread(),'POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});loadMsgs();});}else{if(f.size>5*1024*1024)return toast('الملف أكبر من 5 ميجا');toast('بيتبعت...');const r=new FileReader();r.onload=async()=>{if(f.type.startsWith('video/'))await api(thread(),'POST',{from:myKey,name:me,text:'',vid:r.result,time:Date.now()});else await api(thread(),'POST',{from:myKey,name:me,text:'',file:r.result,fileName:f.name,mime:f.type,time:Date.now()});loadMsgs();};r.readAsDataURL(f);}}
+function sendFile(inp){const f=inp.files[0];inp.value='';if(!f)return;if(f.type.startsWith('image/')){compress(f,800,.65,async d=>{await api(thread(),'POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});loadMsgs(true);});}else{if(f.size>5*1024*1024)return toast('الملف أكبر من 5 ميجا');toast('بيتبعت...');const r=new FileReader();r.onload=async()=>{if(f.type.startsWith('video/'))await api(thread(),'POST',{from:myKey,name:me,text:'',vid:r.result,time:Date.now()});else await api(thread(),'POST',{from:myKey,name:me,text:'',file:r.result,fileName:f.name,mime:f.type,time:Date.now()});loadMsgs(true);};r.readAsDataURL(f);}}
 let recorder=null,recChunks=[],recording=false;
-async function toggleRec(){if(recording){recorder.stop();return;}try{const s=await navigator.mediaDevices.getUserMedia({audio:true});recorder=new MediaRecorder(s);recChunks=[];recorder.ondataavailable=e=>recChunks.push(e.data);recorder.onstop=()=>{recording=false;$('micBtn').textContent='🎤';s.getTracks().forEach(t=>t.stop());const blob=new Blob(recChunks,{type:recorder.mimeType});if(blob.size>900000)return toast('الريكورد طويل أوي');const r=new FileReader();r.onload=async()=>{await api(thread(),'POST',{from:myKey,name:me,text:'',aud:r.result,time:Date.now()});loadMsgs();};r.readAsDataURL(blob);};recorder.start();recording=true;$('micBtn').textContent='⏹️';toast('بيسجل... دوس تاني للإرسال');}catch(e){toast('اسمح للمايك الأول');}}
-async function loadMsgs(){if(!targetKey||!$('chatScreen').classList.contains('on'))return;const data=await api(thread());const msgs=data?Object.entries(data).map(([k,v])=>({...v,_k:k})).sort((a,b)=>a.time-b.time):[];const sig=msgs.map(m=>m._k+(m.seen?'s':'')+(m.delivered?'d':'')).join(',');if(sig===lastSig)return;lastSig=sig;for(const m of msgs)if(m.from!==myKey&&!m.seen)api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true});$('msgs').innerHTML=msgs.map(m=>{const time=new Date(m.time).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'});if(m.type==='call')return'<div class="msg callLog">'+(m.video?'🎥 مكالمة فيديو':'📞 مكالمة صوتية')+'، '+(m.from===myKey?'انت رنيت':'رن عليك')+'<div class="time" style="text-align:center">'+time+'</div></div>';let ticks='';if(m.from===myKey)ticks='<span class="ticks'+(m.seen?' read':'')+'">'+((m.seen||m.delivered)?'✓✓':'✓')+'</span>';const del=m.from===myKey?'<button class="del" onclick="deleteMsg(\''+m._k+'\')">🗑️</button>':'';return'<div class="msg '+(m.from===myKey?'me':'other')+'">'+(m.img?'<img src="'+m.img+'">':'')+(m.vid?'<video src="'+m.vid+'" controls playsinline></video>':'')+(m.aud?'<audio src="'+m.aud+'" controls style="width:220px"></audio>':'')+(m.file?'<a href="'+m.file+'" download="'+esc(m.fileName||'ملف')+'">📎 '+esc(m.fileName||'ملف')+'</a>':'')+esc(m.text||'')+'<div class="time">'+time+ticks+del+'</div></div>';}).join('');$('msgs').scrollTop=$('msgs').scrollHeight;}
+async function toggleRec(){if(recording){recorder.stop();return;}try{const s=await navigator.mediaDevices.getUserMedia({audio:true});recorder=new MediaRecorder(s);recChunks=[];recorder.ondataavailable=e=>recChunks.push(e.data);recorder.onstop=()=>{recording=false;$('micBtn').textContent='🎤';s.getTracks().forEach(t=>t.stop());const blob=new Blob(recChunks,{type:recorder.mimeType});if(blob.size>900000)return toast('الريكورد طويل أوي');const r=new FileReader();r.onload=async()=>{await api(thread(),'POST',{from:myKey,name:me,text:'',aud:r.result,time:Date.now()});loadMsgs(true);};r.readAsDataURL(blob);};recorder.start();recording=true;$('micBtn').textContent='⏹️';toast('بيسجل... دوس تاني للإرسال');}catch(e){toast('اسمح للمايك الأول');}}
+function renderMsgs(msgs){$('msgs').innerHTML=msgs.map(m=>{const time=new Date(m.time).toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'});if(m.type==='call')return'<div class="msg callLog">'+(m.video?'🎥 مكالمة فيديو':'📞 مكالمة صوتية')+'، '+(m.from===myKey?'انت رنيت':'رن عليك')+'<div class="time" style="text-align:center">'+time+'</div></div>';let ticks='';if(m.from===myKey)ticks='<span class="ticks'+(m.seen?' read':'')+'">'+((m.seen||m.delivered)?'✓✓':'✓')+'</span>';const del=m.from===myKey?'<button class="del" onclick="deleteMsg(\''+m._k+'\')">🗑️</button>':'';return'<div class="msg '+(m.from===myKey?'me':'other')+'">'+(m.img?'<img src="'+m.img+'">':'')+(m.vid?'<video src="'+m.vid+'" controls playsinline></video>':'')+(m.aud?'<audio src="'+m.aud+'" controls style="width:220px"></audio>':'')+(m.file?'<a href="'+m.file+'" download="'+esc(m.fileName||'ملف')+'">📎 '+esc(m.fileName||'ملف')+'</a>':'')+esc(m.text||'')+'<div class="time">'+time+ticks+del+'</div></div>';}).join('');$('msgs').scrollTop=$('msgs').scrollHeight;}
+async function loadMsgs(force){
+  if(!targetKey||document.hidden||!$('chatScreen').classList.contains('on'))return;
+  if(curMsgsThread!==thread()){curMsgsThread=thread();curMsgs=cacheGet('msgs_'+curMsgsThread,[]);}
+  if(!force&&curMsgs.length){
+    const last=await apiLast(thread(),1);
+    const lastKey=last?Object.keys(last)[0]:'';
+    if(lastKey&&lastKey===curMsgs[curMsgs.length-1]._k)return;
+  }
+  const data=await apiLast(thread(),50);
+  if(!data)return;
+  const byKey={};
+  curMsgs.forEach(m=>byKey[m._k]=m);
+  Object.entries(data).forEach(([k,v])=>byKey[k]={...v,_k:k});
+  curMsgs=Object.values(byKey).sort((a,b)=>a.time-b.time).slice(-200);
+  cacheSet('msgs_'+thread(),curMsgs);
+  const sig=curMsgs.map(m=>m._k+(m.seen?'s':'')+(m.delivered?'d':'')).join(',');
+  if(sig===lastSig)return;
+  lastSig=sig;
+  for(const m of curMsgs)if(m.from!==myKey&&!m.seen){m.seen=true;m.delivered=true;api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true});}
+  cacheSet('msgs_'+thread(),curMsgs);
+  renderMsgs(curMsgs);
+}
 let aiHist=[];
 function openAI(){$('aiScreen').classList.add('on');if(!aiHist.length)aiAdd('أهلًا بيك 👋 أنا Y AI، اسألني أي حاجة','other');}
 function aiAdd(t,c){$('aiMsgs').innerHTML+='<div class="msg '+c+'">'+esc(t)+'</div>';$('aiMsgs').scrollTop=$('aiMsgs').scrollHeight;}
@@ -231,15 +266,36 @@ async function sendAI(){
   aiAdd(ans,'other');
   aiHist.push({role:'assistant',content:ans});
 }
-async function makeStatus(){const t=await dlg('اكتب حالتك (سيبها فاضية لو عايز صورة)',true,'نشر');if(t===null)return;if(t.trim()){await api('/statuses','POST',{from:myKey,name:me,text:t.trim(),time:Date.now()});loadUpdates();}else{const inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.onchange=()=>compress(inp.files[0],800,.65,async d=>{await api('/statuses','POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});loadUpdates();});inp.click();}}
-async function makeChannel(){const n=((await dlg('اسم القناة',true,'إنشاء'))||'').trim();if(n.length<3)return;const k=key('ch_'+n);if(await api('/channels/'+k))return toast('في قناة بالاسم ده');await api('/channels/'+k,'PUT',{name:n,owner:myKey,ownerName:me,time:Date.now()});await api('/channelMembers/'+k+'/'+myKey,'PUT',true);loadUpdates();}
-async function loadUpdates(){if(!me)return;const st=await api('/statuses')||{};const list=Object.values(st).filter(s=>Date.now()-s.time<86400000&&(s.from===myKey||myFriends[s.from])&&!myBlocked[s.from]).sort((a,b)=>b.time-a.time);$('statuses').innerHTML=list.length?'<div class="sec">الحالات</div>':'';list.forEach(s=>{$('statuses').innerHTML+='<div class="row"><div class="avatar">'+avatar(allUsers[s.from],s.from)+'</div><div class="grow"><b>'+esc(s.name)+'</b><br>'+esc(s.text||'')+(s.img?'<img class="statusImg" src="'+s.img+'">':'')+'</div></div>';});const chs=await api('/channels')||{};$('channels').innerHTML='';for(const k in chs){const members=await api('/channelMembers/'+k)||{};$('channels').innerHTML+='<div class="row"><div class="avatar">📢</div><div class="grow">'+esc(chs[k].name)+'<br><small style="color:#a78bfa">بواسطة '+esc(chs[k].ownerName)+'</small></div>'+(members[myKey]?'<button onclick="openChannel(\''+k+'\')">فتح</button>':'<button onclick="joinChannel(\''+k+'\')">انضمام</button>')+'</div>';}}
+async function makeStatus(){const t=await dlg('اكتب حالتك (سيبها فاضية لو عايز صورة)',true,'نشر');if(t===null)return;if(t.trim()){await api('/statuses','POST',{from:myKey,name:me,text:t.trim(),time:Date.now()});loadUpdates(true);}else{const inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.onchange=()=>compress(inp.files[0],800,.65,async d=>{await api('/statuses','POST',{from:myKey,name:me,text:'',img:d,time:Date.now()});loadUpdates(true);});inp.click();}}
+async function makeChannel(){const n=((await dlg('اسم القناة',true,'إنشاء'))||'').trim();if(n.length<3)return;const k=key('ch_'+n);if(await api('/channels/'+k))return toast('في قناة بالاسم ده');await api('/channels/'+k,'PUT',{name:n,owner:myKey,ownerName:me,time:Date.now()});await api('/channelMembers/'+k+'/'+myKey,'PUT',true);loadUpdates(true);}
+async function loadUpdates(force){
+  if(!me||document.hidden)return;
+  if(!force&&Date.now()-lastUpdatesFetch<120000)return;
+  lastUpdatesFetch=Date.now();
+  const st=await apiLast('/statuses',20)||{};
+  Object.assign(cacheStatuses,st);
+  for(const k in cacheStatuses)if(Date.now()-cacheStatuses[k].time>=86400000)delete cacheStatuses[k];
+  cacheSet('cacheStatuses',cacheStatuses);
+  const list=Object.values(cacheStatuses).filter(s=>(s.from===myKey||myFriends[s.from])&&!myBlocked[s.from]).sort((a,b)=>b.time-a.time);
+  $('statuses').innerHTML=list.length?'<div class="sec">الحالات</div>':'';
+  list.forEach(s=>{$('statuses').innerHTML+='<div class="row"><div class="avatar">'+avatar(allUsers[s.from],s.from)+'</div><div class="grow"><b>'+esc(s.name)+'</b><br>'+esc(s.text||'')+(s.img?'<img class="statusImg" src="'+s.img+'">':'')+'</div></div>';});
+  const chKeys=await apiShallow('/channels')||{};
+  let chChanged=false;
+  for(const k in cacheChannels)if(!chKeys[k]){delete cacheChannels[k];chChanged=true;}
+  for(const k in chKeys)if(!cacheChannels[k]){cacheChannels[k]=await api('/channels/'+k);chChanged=true;}
+  if(chChanged)cacheSet('cacheChannels',cacheChannels);
+  $('channels').innerHTML='';
+  for(const k in cacheChannels){
+    const members=await api('/channelMembers/'+k)||{};
+    $('channels').innerHTML+='<div class="row"><div class="avatar">📢</div><div class="grow">'+esc(cacheChannels[k].name)+'<br><small style="color:#a78bfa">بواسطة '+esc(cacheChannels[k].ownerName)+'</small></div>'+(members[myKey]?'<button onclick="openChannel(\''+k+'\')">فتح</button>':'<button onclick="joinChannel(\''+k+'\')">انضمام</button>')+'</div>';
+  }
+}
 async function joinChannel(k){await api('/channelMembers/'+k+'/'+myKey,'PUT',true);openChannel(k);}
-async function openChannel(k){curChannel=k;const ch=await api('/channels/'+k);$('channelTitle').textContent='📢 '+ch.name;$('channelBar').style.display=(ch.owner===myKey)?'flex':'none';$('channelScreen').classList.add('on');const posts=await api('/channelPosts/'+k)||{};$('channelPosts').innerHTML=Object.values(posts).sort((a,b)=>a.time-b.time).map(p=>'<div class="row"><div class="grow">'+esc(p.text)+'<div class="time">'+new Date(p.time).toLocaleString('ar-EG')+'</div></div></div>').join('')||'<div class="empty">مفيش منشورات لسه</div>';}
+async function openChannel(k){curChannel=k;const ch=cacheChannels[k]||await api('/channels/'+k);$('channelTitle').textContent='📢 '+ch.name;$('channelBar').style.display=(ch.owner===myKey)?'flex':'none';$('channelScreen').classList.add('on');const posts=await apiLast('/channelPosts/'+k,50)||{};$('channelPosts').innerHTML=Object.values(posts).sort((a,b)=>a.time-b.time).map(p=>'<div class="row"><div class="grow">'+esc(p.text)+'<div class="time">'+new Date(p.time).toLocaleString('ar-EG')+'</div></div></div>').join('')||'<div class="empty">مفيش منشورات لسه</div>';}
 async function postChannel(){const t=$('channelText').value.trim();if(!t)return;$('channelText').value='';await api('/channelPosts/'+curChannel,'POST',{text:t,time:Date.now()});openChannel(curChannel);}
-function closeChannel(){$('channelScreen').classList.remove('on');loadUpdates();}
-function setPhoto(inp){const f=inp.files[0];inp.value='';if(!f)return;compress(f,300,.7,async d=>{await api('/users/'+myKey,'PATCH',{photo:d});refresh();});}
-async function savePrivacy(){await api('/users/'+myKey,'PATCH',{photoPrivacy:$('photoPrivacy').value});toast('اتحفظت ✅');}
+function closeChannel(){$('channelScreen').classList.remove('on');loadUpdates(true);}
+function setPhoto(inp){const f=inp.files[0];inp.value='';if(!f)return;compress(f,300,.7,async d=>{await api('/users/'+myKey,'PATCH',{photo:d});if(allUsers[myKey])allUsers[myKey].photo=d;cacheSet('cacheUsers',allUsers);refresh();});}
+async function savePrivacy(){await api('/users/'+myKey,'PATCH',{photoPrivacy:$('photoPrivacy').value});if(allUsers[myKey])allUsers[myKey].photoPrivacy=$('photoPrivacy').value;cacheSet('cacheUsers',allUsers);toast('اتحفظت ✅');}
 async function changePin(){const p=await dlg('الرقم السري الجديد',true,'تغيير');if(!p||p.length<4)return toast('4 على الأقل');await api('/users/'+myKey,'PATCH',{pin:p});localStorage.setItem('yPin',p);if(window.AndroidApp&&AndroidApp.saveLogin)AndroidApp.saveLogin(me,p);toast('اتغير ✅');}
 function tab(id,el){document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));document.querySelectorAll('.tabs div').forEach(t=>t.classList.remove('on'));$(id).classList.add('on');el.classList.add('on');refresh();}
 let pc,stream,callPath,role,inCall=false,incData,answered=false,iceSeen=new Set(),camTrack;
@@ -250,10 +306,10 @@ async function getMedia(video){stream=await navigator.mediaDevices.getUserMedia(
 function minimizeCall(e){if(e)e.stopPropagation();$('callScreen').classList.add('mini');}
 function expandCall(e){if($('callScreen').classList.contains('mini')&&e.target.tagName!=='BUTTON')$('callScreen').classList.remove('mini');}
 async function startCall(video){try{role='caller';inCall=true;answered=false;iceSeen=new Set();callPath='/calls/'+targetKey;if(window.AndroidApp)AndroidApp.startCall();await getMedia(video);makePC(callPath+'/callerIce');$('callScreen').classList.remove('mini');$('callScreen').classList.add('on');$('callInfo').textContent='بيتصل بـ '+target+'...';startRingback();const offer=await pc.createOffer();await pc.setLocalDescription(offer);await api(callPath,'PUT',{from:myKey,fromName:me,video:video,offer:offer,status:'ringing',time:Date.now()});api(thread(),'POST',{from:myKey,name:me,type:'call',video:video,text:'',time:Date.now()});}catch(e){toast('اسمح للمايك والكاميرا الأول');endCall();}}
-async function checkIncoming(){if(!me||inCall)return;const c=await api('/calls/'+myKey);if(c&&c.status==='ringing'&&Date.now()-c.time<60000&&!myBlocked[c.from]){incData=c;$('incText').textContent=c.fromName+(c.video?' بيتصل فيديو 🎥':' بيتصل صوت 📞');$('incoming').classList.add('on');startRingtone();if(navigator.vibrate)navigator.vibrate(300);}else{$('incoming').classList.remove('on');if(ringTimer)stopSounds();}}
+async function checkIncoming(){if(!me||inCall||document.hidden)return;const st=await api('/calls/'+myKey+'/status');if(st==='ringing'){const c=await api('/calls/'+myKey);if(c&&Date.now()-c.time<60000&&!myBlocked[c.from]){incData=c;$('incText').textContent=c.fromName+(c.video?' بيتصل فيديو 🎥':' بيتصل صوت 📞');$('incoming').classList.add('on');startRingtone();if(navigator.vibrate)navigator.vibrate(300);return;}}$('incoming').classList.remove('on');if(ringTimer)stopSounds();}
 async function acceptCall(){stopSounds();$('incoming').classList.remove('on');role='callee';inCall=true;iceSeen=new Set();callPath='/calls/'+myKey;try{if(window.AndroidApp)AndroidApp.startCall();await getMedia(incData.video);makePC(callPath+'/calleeIce');$('callScreen').classList.remove('mini');$('callScreen').classList.add('on');$('callInfo').textContent='متصل مع '+incData.fromName+'...';await pc.setRemoteDescription(incData.offer);const ans=await pc.createAnswer();await pc.setLocalDescription(ans);await api(callPath,'PATCH',{answer:ans,status:'accepted'});}catch(e){toast('اسمح للمايك والكاميرا الأول');endCall();}}
 async function rejectCall(){stopSounds();$('incoming').classList.remove('on');await api('/calls/'+myKey,'DELETE');}
-setInterval(async()=>{if(!inCall||!pc)return;const c=await api(callPath);if(!c){endCall(true);return;}if(role==='caller'&&c.answer&&!answered){answered=true;stopSounds();await pc.setRemoteDescription(c.answer);}const ice=await api(callPath+(role==='caller'?'/calleeIce':'/callerIce'));if(ice)for(const k in ice)if(!iceSeen.has(k)){iceSeen.add(k);try{await pc.addIceCandidate(ice[k]);}catch(e){}}},1500);
+setInterval(async()=>{if(!inCall||!pc)return;const st=await api(callPath+'/status');if(!st){endCall(true);return;}if(role==='caller'&&!answered){const ans=await api(callPath+'/answer');if(ans){answered=true;stopSounds();await pc.setRemoteDescription(ans);}}const ice=await api(callPath+(role==='caller'?'/calleeIce':'/callerIce'));if(ice)for(const k in ice)if(!iceSeen.has(k)){iceSeen.add(k);try{await pc.addIceCandidate(ice[k]);}catch(e){}}},1500);
 function toggleMute(){const t=stream&&stream.getAudioTracks()[0];if(!t)return;t.enabled=!t.enabled;$('muteBtn').textContent=t.enabled?'🎤':'🔇';}
 window.onScreenFrame=function(data){const img=new Image();img.onload=async()=>{if(!screenCanvas){screenCanvas=document.createElement('canvas');screenCtx=screenCanvas.getContext('2d');}if(screenCanvas.width!==img.width||screenCanvas.height!==img.height){screenCanvas.width=img.width;screenCanvas.height=img.height;}screenCtx.drawImage(img,0,0);if(!sharingScreen){const sender=pc&&pc.getSenders().find(s=>s.track&&s.track.kind==='video');if(!sender){toast('مشاركة الشاشة في مكالمة الفيديو بس');if(window.AndroidApp&&AndroidApp.stopScreenShare)AndroidApp.stopScreenShare();return;}const track=screenCanvas.captureStream(5).getVideoTracks()[0];await sender.replaceTrack(track);sharingScreen=true;$('local').srcObject=new MediaStream([track]);toast('بتشارك شاشتك 🖥️ دوس 🖥️ تاني للإيقاف');}};img.src=data;};
 async function shareScreen(){if(sharingScreen){sharingScreen=false;if(window.AndroidApp&&AndroidApp.stopScreenShare)AndroidApp.stopScreenShare();const sender=pc&&pc.getSenders().find(s=>s.track&&s.track.kind==='video');if(sender&&camTrack)await sender.replaceTrack(camTrack);$('local').srcObject=stream;toast('وقفت مشاركة الشاشة');return;}if(window.AndroidApp&&AndroidApp.startScreenShare){AndroidApp.startScreenShare();return;}try{const ds=await navigator.mediaDevices.getDisplayMedia({video:true});const track=ds.getVideoTracks()[0];const sender=pc.getSenders().find(s=>s.track&&s.track.kind==='video');if(!sender)return toast('مشاركة الشاشة في مكالمة الفيديو بس');await sender.replaceTrack(track);sharingScreen=true;$('local').srcObject=ds;track.onended=async()=>{sharingScreen=false;await sender.replaceTrack(camTrack);$('local').srcObject=stream;};}catch(e){toast('مشاركة الشاشة مش متاحة على الجهاز ده لسه');}}
@@ -305,7 +361,8 @@ openChat=function(k){
     if(allUsers[k]) _openChat(k);
     else{ targetKey=k; document.getElementById('chatScreen').classList.add('on'); }
     var m=localStorage.getItem('cacheChat_'+k);
-    if(m) document.getElementById('msgs').innerHTML=m;
+    if(m && !document.getElementById('msgs').innerHTML)
+      document.getElementById('msgs').innerHTML=m;
   }catch(e){ _openChat(k); }
 };
 
@@ -465,12 +522,12 @@ endCall=function(remote){
 setInterval(async function(){
   try{
     if(!nativeCall||!callPath) return;
-    var c=await api(callPath);
-    if(!c){
+    var st=await api(callPath+'/status');
+    if(!st){
       if(Date.now()-nativeStartTime>6000) closeNativeUI();
       return;
     }
-    if(c.status==='accepted'){
+    if(st==='accepted'){
       stopSounds();
       document.getElementById('callInfo').textContent='متصل ✅';
     }
@@ -499,10 +556,13 @@ window.openCallOrRejoin=async function(){
 (function(){
   let timer=null;
   document.addEventListener('touchstart',function(e){
-    const el=e.target.closest('div');
-    if(!el||e.target.closest('button,input,textarea'))return;
-    const text=(el.innerText||'').trim();
-    if(!text||text.length>2000)return;
+    const el=e.target.closest('.msg');
+    if(!el||e.target.closest('button,input,textarea,audio,video'))return;
+    const clone=el.cloneNode(true);
+    const timeEl=clone.querySelector('.time');
+    if(timeEl)timeEl.remove();
+    const text=(clone.innerText||'').trim();
+    if(!text)return;
     timer=setTimeout(function(){
       const ta=document.createElement('textarea');
       ta.value=text;
@@ -511,11 +571,7 @@ window.openCallOrRejoin=async function(){
       try{document.execCommand('copy');}catch(err){}
       ta.remove();
       if(navigator.clipboard)navigator.clipboard.writeText(text).catch(function(){});
-      const t=document.createElement('div');
-      t.textContent='اتنسخت ✓';
-      t.style.cssText='position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 22px;border-radius:20px;z-index:9999;font-size:16px';
-      document.body.appendChild(t);
-      setTimeout(function(){t.remove();},1200);
+      toast('اتنسخت ✓');
     },550);
   },{passive:true});
   document.addEventListener('touchend',function(){clearTimeout(timer);});
