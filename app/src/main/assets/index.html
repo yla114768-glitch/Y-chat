@@ -494,4 +494,31 @@ window.openCallOrRejoin=async function(){
   }
   if(_openCallOrRejoin) return _openCallOrRejoin();
 };
+                          </script><script>
+// نسخ الرسالة بالضغطة الطويلة
+(function(){
+  let timer=null;
+  document.addEventListener('touchstart',function(e){
+    const el=e.target.closest('div');
+    if(!el||e.target.closest('button,input,textarea'))return;
+    const text=(el.innerText||'').trim();
+    if(!text||text.length>2000)return;
+    timer=setTimeout(function(){
+      const ta=document.createElement('textarea');
+      ta.value=text;
+      document.body.appendChild(ta);
+      ta.select();
+      try{document.execCommand('copy');}catch(err){}
+      ta.remove();
+      if(navigator.clipboard)navigator.clipboard.writeText(text).catch(function(){});
+      const t=document.createElement('div');
+      t.textContent='اتنسخت ✓';
+      t.style.cssText='position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 22px;border-radius:20px;z-index:9999;font-size:16px';
+      document.body.appendChild(t);
+      setTimeout(function(){t.remove();},1200);
+    },550);
+  },{passive:true});
+  document.addEventListener('touchend',function(){clearTimeout(timer);});
+  document.addEventListener('touchmove',function(){clearTimeout(timer);});
+})();
                           </script></body></html>
