@@ -118,7 +118,10 @@ class NotifyService : Service() {
         var retry = 2000L
         while (running) {
             val k = myKey()
-            if (k.isEmpty()) { Thread.sleep(5000); continue }
+            if (k.isEmpty()) {
+                try { Thread.sleep(5000) } catch (e: Exception) {}
+                continue
+            }
             try {
                 val url = FB + path.replace("{me}", k) + ".json" +
                     if (query != null) "?" + query else ""
@@ -145,7 +148,9 @@ class NotifyService : Service() {
                         } else {
                             var o = node
                             for (i in 0 until parts.size - 1) {
-                                if (o.optJSONObject(parts[i]) == null) o.put(parts[i], JSONObject())
+                                if (o.optJSONObject(parts[i]) == null) {
+                                    o.put(parts[i], JSONObject())
+                                }
                                 o = o.getJSONObject(parts[i])
                             }
                             val v = obj.opt("data")
@@ -164,7 +169,8 @@ class NotifyService : Service() {
                         while (pk.hasNext()) {
                             val key = pk.next()
                             val v = patch.opt(key)
-                            if (v == null || v == JSONObject.NULL) o.remove(key) else o.put(key, v)
+                            if (v == null || v == JSONObject.NULL) o.remove(key)
+                            else o.put(key, v)
                         }
                         onData(node)
                     }
@@ -195,10 +201,10 @@ class NotifyService : Service() {
             while (keys.hasNext()) {
                 val fk = keys.next()
                 val thread = listOf(me, fk).sorted().joinToString("_")
-                synchronized(listeningThreads) {
-                    if (listeningThreads.contains(thread)) continue
+                val isNew = synchronized(listeningThreads) {
                     listeningThreads.add(thread)
                 }
+                if (!isNew) continue
                 Thread { listenThread(me, fk, thread) }.start()
             }
         }
@@ -209,11 +215,9 @@ class NotifyService : Service() {
         val prefKey = "last_$thread"
         var last = prefs.getLong(prefKey, -1L)
         if (last < 0) {
-            // أول مرة: ابدأ من دلوقتي، متبعتش إشعارات على القديم
             last = System.currentTimeMillis()
             prefs.edit().putLong(prefKey, last).apply()
         }
-        // اسمع من بعد آخر رسالة بس، مش المحادثة كلها
         val query = "orderBy=" + URLEncoder.encode("\"time\"", "UTF-8") +
             "&startAt=" + (last + 1)
         stream("/dms/$thread", query) { msgs ->
@@ -241,11 +245,12 @@ class NotifyService : Service() {
             if (newest > prefs.getLong(prefKey, last)) {
                 prefs.edit().putLong(prefKey, newest).apply()
             }
-            if (count > 0 && notifyText != null) {
-                // اسم اللي بعت بس، مش كل المستخدمين بصورهم
+            val text = notifyText
+            if (count > 0 && text != null) {
                 val rawName = fbGet("/users/$friendKey/name")
-                val sender = rawName?.trim('"')?.takeIf { it.isNotEmpty() } ?: "رسالة جديدة"
-                notifyMessage(friendKey, sender, notifyText, count)
+                val sender = rawName?.trim('"')?.takeIf { it.isNotEmpty() }
+                    ?: "رسالة جديدة"
+                notifyMessage(friendKey, sender, text, count)
             }
         }
     }
