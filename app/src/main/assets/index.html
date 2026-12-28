@@ -155,11 +155,9 @@ const apiLast=(p,n)=>fetch(B+p+'.json?orderBy="$key"&limitToLast='+n).then(r=>r.
 function cacheGet(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}}
 function cacheSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 
-/* ===== Streaming بدل الـ Polling =====
-   الاتصال بيفتح مرة واحدة ويفضل ساكت.
-   مفيش داتا بتتحرك غير لما حاجة تتغير فعلًا. */
+/* Streaming: اتصال ساكت، ومفيش إعادة اتصال كل ثانية */
 function listen(path,cb,query){
-  let data=null,es=null,closed=false,retry=1000;
+  let data=null,es=null,closed=false,retry=2000,stableTimer=null;
   function apply(ev){
     let d;try{d=JSON.parse(ev.data);}catch(e){return;}
     const parts=(d.path||'/').split('/').filter(Boolean);
@@ -168,7 +166,7 @@ function listen(path,cb,query){
       else{ if(!data||typeof data!=='object')data={};
         let o=data;for(let i=0;i<parts.length-1;i++){if(!o[parts[i]]||typeof o[parts[i]]!=='object')o[parts[i]]={};o=o[parts[i]];}
         if(d.data===null)delete o[parts[parts.length-1]];else o[parts[parts.length-1]]=d.data; }
-    }else{ // patch
+    }else{
       if(!data||typeof data!=='object')data={};
       let o=data;for(const p of parts){if(!o[p]||typeof o[p]!=='object')o[p]={};o=o[p];}
       if(d.data)for(const k in d.data){if(d.data[k]===null)delete o[k];else o[k]=d.data[k];}
@@ -178,15 +176,18 @@ function listen(path,cb,query){
   function connect(){
     if(closed)return;
     es=new EventSource(B+path+'.json'+(query?'?'+query:''));
-    es.addEventListener('put',e=>{retry=1000;apply(e);});
+    stableTimer=setTimeout(()=>{retry=2000;},20000);
+    es.addEventListener('put',apply);
     es.addEventListener('patch',apply);
-    es.onerror=()=>{es.close();if(!closed)setTimeout(connect,retry=Math.min(retry*2,30000));};
+    es.onerror=()=>{
+      clearTimeout(stableTimer);es.close();
+      if(!closed)setTimeout(connect,retry=Math.min(retry*2,30000));
+    };
   }
   connect();
-  return{close(){closed=true;if(es)es.close();}};
+  return{close(){closed=true;clearTimeout(stableTimer);if(es)es.close();}};
 }
 
-/* ===== الصوت ===== */
 let audioCtx=null,ringTimer=null,ringbackTimer=null;
 function initAudio(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume();}
 document.addEventListener('click',initAudio);
@@ -206,12 +207,11 @@ function toast(t){$('toast').textContent=t;$('toast').style.display='block';setT
 let me='',myKey='',allUsers=cacheGet('cacheUsers',{});
 let myFriends={},myBlocked={},sentReqs={},myRequests={};
 let target='',targetKey='',curChannel='';
-let curMsgs=[],chatListener=null,channelListener=null,updatesLoaded=false;
+let curMsgs=[],chatListener=null,channelListener=null;
 let listeners=[];
 
 async function register(){const n=$('name').value.trim(),p=$('pin').value.trim();if(n.length<3||p.length<4)return show('اسم 3 حروف على الأقل ورقم سري 4 على الأقل');if(await api('/users/'+key(n)))return show('الاسم ده مستخدم، اختار غيره');await api('/users/'+key(n),'PUT',{name:n,pin:p,photo:'',photoPrivacy:'public'});enter(n,p);}
 async function login(){const n=$('name').value.trim(),p=$('pin').value.trim();if(!n||!p){showLogin();return;}
-  // لو النت واقع وده حسابك اللي دخلت بيه قبل كده، ادخل من الكاش
   if(localStorage.getItem('yName')===n&&localStorage.getItem('yPin')===p&&!navigator.onLine){enter(n,p);return;}
   try{const u=await api('/users/'+key(n));if(!u){showLogin();return show('الحساب ده مش موجود');}
   if(u.pin!==p){showLogin();return show('الرقم السري غلط');}
@@ -229,14 +229,13 @@ function enter(n,p){
   $('home').classList.add('active');$('myName').textContent=n;$('setName').textContent=n;
   const mine=allUsers[myKey];
   if(mine){$('setAvatar').innerHTML=avatar(mine,myKey);$('photoPrivacy').value=mine.photoPrivacy||'public';}
-  renderFriends(); // من الكاش فورًا، من غير نت
-  // 4 اتصالات ساكتة بس، بتتحرك لما حاجة تتغير
+  renderFriends();
   listeners.push(listen('/friends/'+myKey,d=>{myFriends=d||{};loadFriendProfiles();}));
   listeners.push(listen('/blocked/'+myKey,d=>{myBlocked=d||{};renderFriends();renderBlocked();}));
   listeners.push(listen('/sent/'+myKey,d=>{sentReqs=d||{};}));
   listeners.push(listen('/requests/'+myKey,d=>{myRequests=d||{};renderRequests();}));
   listeners.push(listen('/calls/'+myKey,onCallSignal));
-  flushQueue(); // ابعت أي رسايل معلقة من قبل كده
+  flushQueue();
   makeRecoveryCode();
 }
 window.addEventListener('online',flushQueue);
@@ -246,7 +245,6 @@ function avatar(u,k){return canSeePhoto(u,k)?'<img src="'+u.photo+'">':esc((u&&u
 function threadWith(k){return'/dms/'+[myKey,k].sort().join('_');}
 function thread(){return threadWith(targetKey);}
 
-/* بروفايلات الأصدقاء بتتجاب مرة واحدة وتتخزن، مش كل شوية */
 async function loadFriendProfiles(){
   let changed=false;
   for(const k in myFriends)if(!allUsers[k]){
@@ -271,7 +269,6 @@ function unreadCount(k){return cacheGet('msgs_'+threadWith(k),[]).filter(m=>m.fr
 function renderBlocked(){
   $('blocked').innerHTML=Object.keys(myBlocked).map(k=>'<div class="row"><div class="avatar">'+avatar(allUsers[k],k)+'</div><div class="grow">'+esc(myBlocked[k])+'</div><button onclick="unblock(\''+k+'\')">فك الحظر</button></div>').join('')||'<div class="empty">مفيش حد محظور</div>';
 }
-/* البحث بالاسم بالظبط: ريكويست واحد صغير بدل تنزيل كل المستخدمين */
 async function searchUsers(){
   const q=$('search').value.trim(),box=$('results');box.innerHTML='';
   if(!q)return;
@@ -291,7 +288,7 @@ async function sendReq(k){await api('/requests/'+k+'/'+myKey,'PUT',{name:me,time
 async function acceptReq(k){await api('/friends/'+myKey+'/'+k,'PUT',true);await api('/friends/'+k+'/'+myKey,'PUT',true);await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 async function rejectReq(k){await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 
-/* ===== الشات: رسالة تظهر فورًا وتتبعت لما النت يسمح ===== */
+/* الشات: بيجيب الجديد بس، مش آخر 50 رسالة بالصور كل مرة */
 function openChat(k){
   targetKey=k;target=(allUsers[k]||{}).name||'';
   $('chatTitle').textContent=target;$('chatAvatar').innerHTML=avatar(allUsers[k],k);
@@ -299,27 +296,30 @@ function openChat(k){
   curMsgs=cacheGet('msgs_'+thread(),[]);
   renderMsgs();
   if(chatListener)chatListener.close();
-  // اتصال واحد ساكت على المحادثة دي بس، وبيتقفل لما تخرج منها
+  const real=curMsgs.filter(m=>!m.pending);
+  const lastKey=real.length?real[real.length-1]._k:'';
+  const q=lastKey
+    ? 'orderBy="$key"&startAt="'+lastKey+'"'
+    : 'orderBy="$key"&limitToLast=20';
   chatListener=listen(thread(),data=>{
     if(!data)return;
     const byKey={};curMsgs.forEach(m=>byKey[m._k]=m);
-    let newFromOther=false;
-    Object.entries(data).forEach(([mk,v])=>{
-      if(!byKey[mk]&&v.from!==myKey&&v.type!=='call')newFromOther=true;
-      byKey[mk]={...v,_k:mk};
-    });
+    Object.entries(data).forEach(([mk,v])=>{byKey[mk]={...v,_k:mk};});
     curMsgs=Object.values(byKey).sort((a,b)=>a.time-b.time).slice(-200);
-    // علّم اللي وصلك إنه اتشاف، مرة واحدة بس
-    curMsgs.forEach(m=>{if(m.from!==myKey&&!m.seen&&!m.pending){m.seen=true;m.delivered=true;api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true}).catch(()=>{});}});
+    curMsgs.forEach(m=>{
+      if(m.from!==myKey&&!m.seen&&!m.pending){
+        m.seen=true;m.delivered=true;
+        api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true}).catch(()=>{});
+      }
+    });
     cacheSet('msgs_'+thread(),curMsgs);
     renderMsgs();
-  },'orderBy="$key"&limitToLast=50');
+  },q);
 }
 function closeChat(){if(chatListener)chatListener.close();chatListener=null;$('chatScreen').classList.remove('on');targetKey='';renderFriends();}
 async function blockUser(){if(!await dlg('تحظر '+target+'؟ مش هيقدر يبعتلك ولا يرن عليك.','','حظر'))return;await api('/blocked/'+myKey+'/'+targetKey,'PUT',target);closeChat();toast('اتحظر 🚫');}
 async function unblock(k){await api('/blocked/'+myKey+'/'+k,'DELETE');toast('اتفك الحظر ✅');}
 
-/* الطابور: الرسالة بتتخزن على الجهاز الأول، وبعدين تتبعت */
 function queue(){return cacheGet('outbox',[]);}
 function setQueue(q){cacheSet('outbox',q);}
 let flushing=false;
@@ -332,7 +332,7 @@ async function flushQueue(){
       await api(item.path+'/'+item.id,'PUT',item.msg);
       q.shift();setQueue(q);
       markSent(item);
-    }catch(e){break;} // النت واقع، سيبها في الطابور وحاول بعدين
+    }catch(e){break;}
   }
   flushing=false;
 }
@@ -351,7 +351,7 @@ function queueMsg(msg){
   const full={...msg,_k:id,pending:true};
   curMsgs.push(full);curMsgs.sort((a,b)=>a.time-b.time);
   cacheSet('msgs_'+thread(),curMsgs);
-  renderMsgs(); // ظهرت عندك خلاص، النت ييجي براحته
+  renderMsgs();
   const q=queue();const{pending,_k,...clean}=full;
   q.push({path:thread(),id,msg:clean});setQueue(q);
   flushQueue();
@@ -394,7 +394,6 @@ function renderMsgs(){
   $('msgs').scrollTop=$('msgs').scrollHeight;
 }
 
-/* ===== Y AI ===== */
 let aiHist=[];
 function openAI(){$('aiScreen').classList.add('on');if(!aiHist.length)aiAdd('أهلًا بيك 👋 أنا Y AI، اسألني أي حاجة','other');}
 function aiAdd(t,c){$('aiMsgs').innerHTML+='<div class="msg '+c+'">'+esc(t)+'</div>';$('aiMsgs').scrollTop=$('aiMsgs').scrollHeight;}
@@ -414,7 +413,6 @@ async function sendAI(){
   aiAdd(ans,'other');aiHist.push({role:'assistant',content:ans});
 }
 
-/* ===== الحالات والقنوات: بتتجاب بس لما تفتح التبويب ===== */
 async function makeStatus(){const t=await dlg('اكتب حالتك (سيبها فاضية لو عايز صورة)',true,'نشر');if(t===null)return;
   if(t.trim()){await api('/statuses','POST',{from:myKey,name:me,text:t.trim(),time:Date.now()});loadUpdates();}
   else{const inp=document.createElement('input');inp.type='file';inp.accept='image/*';
@@ -425,7 +423,6 @@ async function makeChannel(){const n=((await dlg('اسم القناة',true,'إ�
   await api('/channelMembers/'+k+'/'+myKey,'PUT',true);loadUpdates();}
 let cacheChannels=cacheGet('cacheChannels',{});
 async function loadUpdates(){
-  updatesLoaded=true;
   try{
     const st=await apiLast('/statuses',20)||{};
     const list=Object.values(st).filter(s=>Date.now()-s.time<86400000&&(s.from===myKey||myFriends[s.from])&&!myBlocked[s.from]).sort((a,b)=>b.time-a.time);
@@ -453,7 +450,6 @@ function openChannel(k){curChannel=k;const ch=cacheChannels[k];
 async function postChannel(){const t=$('channelText').value.trim();if(!t)return;$('channelText').value='';await api('/channelPosts/'+curChannel,'POST',{text:t,time:Date.now()});}
 function closeChannel(){if(channelListener)channelListener.close();channelListener=null;$('channelScreen').classList.remove('on');}
 
-/* ===== الإعدادات ===== */
 function setPhoto(inp){const f=inp.files[0];inp.value='';if(!f)return;
   compress(f,200,.6,async d=>{await api('/users/'+myKey,'PATCH',{photo:d});
   if(allUsers[myKey])allUsers[myKey].photo=d;cacheSet('cacheUsers',allUsers);
@@ -466,7 +462,7 @@ async function changePin(){const p=await dlg('الرقم السري الجديد
 function tab(id,el){document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));
   document.querySelectorAll('.tabs div').forEach(t=>t.classList.remove('on'));
   $(id).classList.add('on');el.classList.add('on');
-  if(id==='pUpdates')loadUpdates(); // بس لما تفتحها، مش في الخلفية
+  if(id==='pUpdates')loadUpdates();
 }
 function shareApp(){
   const link='https://github.com/yla114768-glitch/Y-chat/releases/latest';
@@ -495,9 +491,6 @@ async function forgotPin(){
   }catch(e){dlg('مفيش نت، جرّب وانت متصل','','تمام');}
 }
 
-/* ===== المكالمات =====
-   الإصلاح: الـ ICE اللي يوصل بدري بيتخزن ويتضاف بعدين،
-   والصوت له عنصر لوحده، ولو الاتصال وقع بيعمل Restart. */
 let pc=null,stream=null,callPath=null,role=null,inCall=false,incData=null;
 let remoteReady=false,iceQueue=[],iceSeen=new Set(),callListeners=[],camTrack=null,sharingScreen=false;
 const rtc={iceServers:[
@@ -525,7 +518,7 @@ function makePC(icePath){
 }
 async function addIce(c){
   if(!pc)return;
-  if(!remoteReady){iceQueue.push(c);return;} // لسه بدري، خزّنه
+  if(!remoteReady){iceQueue.push(c);return;}
   try{await pc.addIceCandidate(c);}catch(e){}
 }
 async function flushIce(){remoteReady=true;const q=iceQueue;iceQueue=[];for(const c of q)try{await pc.addIceCandidate(c);}catch(e){}}
@@ -568,7 +561,6 @@ async function startCall(video){
     api(thread(),'POST',{from:myKey,name:me,type:'call',video,text:'',time:Date.now()}).catch(()=>{});
   }catch(e){toast('اسمح للمايك والكاميرا الأول');endCall();}
 }
-/* دي بتتنده من الـ Streaming أول ما مكالمة توصلك، من غير سؤال كل 5 ثواني */
 function onCallSignal(c){
   if(inCall||!c||c.status!=='ringing'||Date.now()-c.time>60000||myBlocked[c.from]){
     if(!inCall){$('incoming').classList.remove('on');if(ringTimer)stopSounds();}
@@ -589,12 +581,11 @@ async function acceptCall(){
     makePC(callPath+'/calleeIce');
     $('callScreen').classList.remove('mini');$('callScreen').classList.add('on');
     $('callInfo').textContent='متصل مع '+incData.fromName+'...';
-    watchIce(callPath+'/callerIce'); // اسمع الـ ICE قبل ما ترد، عشان ميضيعش
+    watchIce(callPath+'/callerIce');
     await pc.setRemoteDescription(incData.offer);await flushIce();
     const ans=await pc.createAnswer();await pc.setLocalDescription(ans);
     await api(callPath,'PATCH',{answer:ans,status:'accepted'});
     callListeners.push(listen(callPath+'/status',st=>{if(st===null&&inCall)endCall(true);}));
-    // لو الطرف التاني عمل ICE Restart
     callListeners.push(listen(callPath+'/offer',async offer=>{
       if(offer&&pc&&pc.signalingState==='stable'&&offer.sdp!==incData.offer.sdp){
         incData.offer=offer;
@@ -648,7 +639,6 @@ function endCall(remote){
   $('remote').srcObject=null;$('remoteAudio').srcObject=null;
   if(window.AndroidApp&&AndroidApp.stopCall)AndroidApp.stopCall();
 }
-/* نسخ الرسالة بالضغطة الطويلة */
 (function(){
   let timer=null;
   document.addEventListener('touchstart',function(e){
@@ -664,7 +654,6 @@ function endCall(remote){
   document.addEventListener('touchend',()=>clearTimeout(timer));
   document.addEventListener('touchmove',()=>clearTimeout(timer));
 })();
-/* الدخول التلقائي */
 (function(){
   let n='',p='';
   if(window.AndroidApp&&AndroidApp.getLogin){const s=AndroidApp.getLogin();
@@ -673,15 +662,15 @@ function endCall(remote){
   if(n&&p){$('name').value=n;$('pin').value=p;login();}
   else showLogin();
 })();
-</script><script>
+</script>
+<script>
 // زرار الرجوع للمكالمة
 var backCallBtn=document.createElement('button');
 backCallBtn.textContent='📞';
 backCallBtn.style.cssText='position:fixed;bottom:100px;left:14px;width:56px;height:56px;border-radius:50%;background:#16a34a;font-size:24px;z-index:30;display:none;box-shadow:0 4px 14px rgba(0,0,0,.5)';
 backCallBtn.onclick=function(){
   var cs=document.getElementById('callScreen');
-  cs.classList.remove('mini');
-  cs.classList.add('on');
+  cs.classList.remove('mini');cs.classList.add('on');
 };
 document.body.appendChild(backCallBtn);
 setInterval(function(){
@@ -692,19 +681,12 @@ setInterval(function(){
 </script>
 <script>
 // المكالمة الصوتية على المحرك الأصلي
-var nativeCall=false;
-var nativeMuted=false;
-var nativeStartTime=0;
-
+var nativeCall=false,nativeMuted=false,nativeStartTime=0;
 var _startCall=startCall;
 startCall=async function(video){
   if(!video&&window.AndroidApp&&AndroidApp.startNativeCaller){
-    nativeCall=true;
-    nativeMuted=false;
-    nativeStartTime=Date.now();
-    role='caller';
-    inCall=true;
-    callPath='/calls/'+targetKey;
+    nativeCall=true;nativeMuted=false;nativeStartTime=Date.now();
+    role='caller';inCall=true;callPath='/calls/'+targetKey;
     document.getElementById('callScreen').classList.remove('mini');
     document.getElementById('callScreen').classList.add('on');
     document.getElementById('local').style.display='none';
@@ -717,18 +699,12 @@ startCall=async function(video){
   }
   return _startCall(video);
 };
-
 var _acceptCall=acceptCall;
 acceptCall=async function(){
   if(incData&&!incData.video&&window.AndroidApp&&AndroidApp.startNativeCallee){
-    stopSounds();
-    document.getElementById('incoming').classList.remove('on');
-    nativeCall=true;
-    nativeMuted=false;
-    nativeStartTime=Date.now();
-    role='callee';
-    inCall=true;
-    callPath='/calls/'+myKey;
+    stopSounds();document.getElementById('incoming').classList.remove('on');
+    nativeCall=true;nativeMuted=false;nativeStartTime=Date.now();
+    role='callee';inCall=true;callPath='/calls/'+myKey;
     document.getElementById('callScreen').classList.remove('mini');
     document.getElementById('callScreen').classList.add('on');
     document.getElementById('local').style.display='none';
@@ -739,28 +715,20 @@ acceptCall=async function(){
   }
   return _acceptCall();
 };
-
 var _toggleMute=toggleMute;
 toggleMute=function(){
   if(nativeCall&&window.AndroidApp&&AndroidApp.toggleNativeMute){
-    AndroidApp.toggleNativeMute();
-    nativeMuted=!nativeMuted;
-    document.getElementById('muteBtn').textContent=nativeMuted?'🔇':'🎤';
-    return;
+    AndroidApp.toggleNativeMute();nativeMuted=!nativeMuted;
+    document.getElementById('muteBtn').textContent=nativeMuted?'🔇':'🎤';return;
   }
   return _toggleMute();
 };
-
 function closeNativeUI(){
-  nativeCall=false;
-  inCall=false;
-  stopSounds();
+  nativeCall=false;inCall=false;stopSounds();
   document.getElementById('callScreen').classList.remove('on');
   document.getElementById('callScreen').classList.remove('mini');
-  localStorage.removeItem('callSession');
-  window.rejoinSession=null;
+  localStorage.removeItem('callSession');window.rejoinSession=null;
 }
-
 var _endCall2=endCall;
 endCall=function(remote){
   if(nativeCall){
@@ -770,51 +738,34 @@ endCall=function(remote){
   }
   return _endCall2(remote);
 };
-
-// متابعة حالة المكالمة الأصلية
 setInterval(async function(){
   try{
-    if(!nativeCall||!callPath) return;
+    if(!nativeCall||!callPath)return;
     var st=await api(callPath+'/status');
-    if(!st){
-      if(Date.now()-nativeStartTime>6000) closeNativeUI();
-      return;
-    }
-    if(st==='accepted'){
-      stopSounds();
-      document.getElementById('callInfo').textContent='متصل ✅';
-    }
+    if(!st){if(Date.now()-nativeStartTime>6000)closeNativeUI();return;}
+    if(st==='accepted'){stopSounds();document.getElementById('callInfo').textContent='متصل ✅';}
   }catch(e){}
 },2000);
-
-// الرجوع من الإشعار والمكالمة الأصلية لسه شغالة
 window.openCallOrRejoin=async function(){
   if(window.AndroidApp&&AndroidApp.isNativeCallActive&&AndroidApp.isNativeCallActive()){
-    nativeCall=true;
-    inCall=true;
+    nativeCall=true;inCall=true;
     var s=null;
     try{s=JSON.parse(localStorage.getItem('callSession')||'null');}catch(e){}
     if(s){targetKey=s.peerKey;target=s.peerName;callPath=s.callPath;}
     var cs=document.getElementById('callScreen');
-    cs.classList.remove('mini');
-    cs.classList.add('on');
+    cs.classList.remove('mini');cs.classList.add('on');
     document.getElementById('callInfo').textContent='متصل ✅';
-    return;
   }
 };
-
-// الرد وفتح الشات من الإشعارات
 setInterval(async function(){
   if(!window.AndroidApp||!AndroidApp.getPendingAction)return;
-  var a=AndroidApp.getPendingAction();
-  if(!a)return;
+  var a=AndroidApp.getPendingAction();if(!a)return;
   if(a==='accept_call'){
     for(var i=0;i<20&&!incData;i++)await new Promise(function(r){setTimeout(r,300);});
     if(incData)acceptCall();
   }else if(a==='open_call'){
-    if(window.AndroidApp&&AndroidApp.isNativeCallActive&&AndroidApp.isNativeCallActive()){
-      openCallOrRejoin();
-    }else if(inCall){
+    if(window.AndroidApp&&AndroidApp.isNativeCallActive&&AndroidApp.isNativeCallActive())openCallOrRejoin();
+    else if(inCall){
       document.getElementById('callScreen').classList.remove('mini');
       document.getElementById('callScreen').classList.add('on');
     }
