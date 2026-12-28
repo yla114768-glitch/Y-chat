@@ -29,12 +29,14 @@ object NativeCall {
     private var role = ""
     private var callPath = ""
     private var myKey = ""
+    private var callId = ""
     private var answered = false
     private var remoteSet = false
+    private var startedAt = 0L
     private val iceSeen = HashSet<String>()
     private val pendingIce = ArrayList<IceCandidate>()
 
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
 
     private val poller = object : Runnable {
@@ -43,6 +45,11 @@ object NativeCall {
             poll()
             main.postDelayed(this, 1500)
         }
+    }
+
+    private fun startPoller() {
+        main.removeCallbacks(poller)
+        main.postDelayed(poller, 1500)
     }
 
     private fun http(method: String, path: String, body: String? = null): String? {
@@ -95,6 +102,7 @@ object NativeCall {
         ensureFactory(ctx)
         val config = PeerConnection.RTCConfiguration(iceServers())
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        config.iceCandidatePoolSize = 4
         pc = factory!!.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
@@ -110,6 +118,7 @@ object NativeCall {
                     .put("candidate", c.sdp)
                     .put("sdpMid", c.sdpMid)
                     .put("sdpMLineIndex", c.sdpMLineIndex)
+                    .put("callId", callId)
                     .toString()
                 io.execute { http("POST", path, body) }
             }
@@ -144,7 +153,10 @@ object NativeCall {
         } catch (e: Exception) {}
     }
 
-    private fun sdpObserver(onSet: () -> Unit = {}, onCreated: (SessionDescription) -> Unit = {}): SdpObserver {
+    private fun sdpObserver(
+        onSet: () -> Unit = {},
+        onCreated: (SessionDescription) -> Unit = {}
+    ): SdpObserver {
         return object : SdpObserver {
             override fun onCreateSuccess(sdp: SessionDescription) { onCreated(sdp) }
             override fun onSetSuccess() { onSet() }
@@ -159,44 +171,52 @@ object NativeCall {
         active = true
         answered = false
         remoteSet = false
+        startedAt = System.currentTimeMillis()
         iceSeen.clear()
         pendingIce.clear()
         audioMode(ctx, true)
         makePc(ctx)
-        main.removeCallbacks(poller)
-        main.postDelayed(poller, 1500)
+        // الـ poller مش بيشتغل هنا، بيشتغل بعد ما الـ offer أو الـ answer يتبعت
     }
 
     fun startCaller(ctx: Context, my: String, myName: String, peerKey: String) {
-        io.execute {
-            role = "caller"
-            myKey = my
-            callPath = "/calls/" + peerKey
-            main.post {
-                begin(ctx)
-                pc?.createOffer(sdpObserver(onCreated = { offer ->
-                    pc?.setLocalDescription(sdpObserver(), offer)
-                    val body = JSONObject()
-                        .put("from", my)
-                        .put("fromName", myName)
-                        .put("video", false)
-                        .put("offer", JSONObject().put("type", "offer").put("sdp", offer.description))
-                        .put("status", "ringing")
-                        .put("time", System.currentTimeMillis())
-                        .toString()
-                    io.execute { http("PUT", callPath, body) }
-                }), MediaConstraints())
-            }
+        role = "caller"
+        myKey = my
+        callPath = "/calls/" + peerKey
+        callId = System.currentTimeMillis().toString() + "_" + (1000..9999).random()
+        val myCallId = callId
+        main.post {
+            begin(ctx)
+            pc?.createOffer(sdpObserver(onCreated = { offer ->
+                pc?.setLocalDescription(sdpObserver(), offer)
+                val body = JSONObject()
+                    .put("from", my)
+                    .put("fromName", myName)
+                    .put("video", false)
+                    .put("callId", myCallId)
+                    .put("offer", JSONObject().put("type", "offer").put("sdp", offer.description))
+                    .put("status", "ringing")
+                    .put("time", System.currentTimeMillis())
+                    .toString()
+                io.execute {
+                    http("PUT", callPath, body)
+                    // دلوقتي بس ابدأ اسمع الرد، عشان متقراش مكالمة قديمة
+                    if (active && callId == myCallId) main.post { startPoller() }
+                }
+            }), MediaConstraints())
         }
     }
 
     fun startCallee(ctx: Context, my: String) {
+        role = "callee"
+        myKey = my
+        callPath = "/calls/" + my
         io.execute {
-            role = "callee"
-            myKey = my
-            callPath = "/calls/" + my
             val text = http("GET", callPath) ?: return@execute
-            val offerJson = JSONObject(text).optJSONObject("offer") ?: return@execute
+            val node = JSONObject(text)
+            val offerJson = node.optJSONObject("offer") ?: return@execute
+            callId = node.optString("callId")
+            val myCallId = callId
             val offer = SessionDescription(
                 SessionDescription.Type.OFFER, offerJson.optString("sdp")
             )
@@ -208,10 +228,15 @@ object NativeCall {
                     pc?.createAnswer(sdpObserver(onCreated = { answer ->
                         pc?.setLocalDescription(sdpObserver(), answer)
                         val body = JSONObject()
-                            .put("answer", JSONObject().put("type", "answer").put("sdp", answer.description))
+                            .put("answer", JSONObject()
+                                .put("type", "answer").put("sdp", answer.description))
+                            .put("callId", myCallId)
                             .put("status", "accepted")
                             .toString()
-                        io.execute { http("PATCH", callPath, body) }
+                        io.execute {
+                            http("PATCH", callPath, body)
+                            if (active && callId == myCallId) main.post { startPoller() }
+                        }
                     }), MediaConstraints())
                 }), offer)
             }
@@ -229,15 +254,22 @@ object NativeCall {
         if (!active) return
         val path = callPath
         val myRole = role
+        val myCallId = callId
         io.execute {
             val text = http("GET", path)
-            if (!active || path != callPath) return@execute
+            if (!active || path != callPath || myCallId != callId) return@execute
             if (text == null) {
-                main.post { endInternal(deleteNode = false, stopService = true) }
+                if (System.currentTimeMillis() - startedAt > 10000) {
+                    main.post { endInternal(deleteNode = false, stopService = true) }
+                }
                 return@execute
             }
             try {
                 val node = JSONObject(text)
+                // دي مكالمة تانية غير بتاعتنا، متلمسهاش
+                if (myCallId.isNotEmpty() && node.optString("callId") != myCallId) {
+                    return@execute
+                }
                 if (myRole == "caller" && !answered) {
                     val ans = node.optJSONObject("answer")
                     if (ans != null) {
@@ -246,10 +278,12 @@ object NativeCall {
                             SessionDescription.Type.ANSWER, ans.optString("sdp")
                         )
                         main.post {
-                            pc?.setRemoteDescription(sdpObserver(onSet = {
-                                remoteSet = true
-                                flushIce()
-                            }), desc)
+                            if (callId == myCallId) {
+                                pc?.setRemoteDescription(sdpObserver(onSet = {
+                                    remoteSet = true
+                                    flushIce()
+                                }), desc)
+                            }
                         }
                     }
                 }
@@ -265,12 +299,16 @@ object NativeCall {
                     if (iceSeen.contains(k)) continue
                     iceSeen.add(k)
                     val v = iceObj.optJSONObject(k) ?: continue
+                    // ICE بتاع مكالمة قديمة، ارميه
+                    val cid = v.optString("callId")
+                    if (cid.isNotEmpty() && myCallId.isNotEmpty() && cid != myCallId) continue
                     val cand = IceCandidate(
                         v.optString("sdpMid"),
                         v.optInt("sdpMLineIndex"),
                         v.optString("candidate")
                     )
                     main.post {
+                        if (callId != myCallId) return@post
                         if (remoteSet) {
                             try { pc?.addIceCandidate(cand) } catch (e: Exception) {}
                         } else {
@@ -297,8 +335,22 @@ object NativeCall {
         active = false
         main.removeCallbacks(poller)
         val path = callPath
+        val myCallId = callId
         if (deleteNode && path.isNotEmpty()) {
-            io.execute { http("DELETE", path) }
+            io.execute {
+                // امسح بس لو النود لسه بتاعة مكالمتنا، مش مكالمة جديدة
+                val text = http("GET", path)
+                if (text != null) {
+                    try {
+                        val node = JSONObject(text)
+                        if (myCallId.isEmpty() || node.optString("callId") == myCallId) {
+                            http("DELETE", path)
+                        }
+                    } catch (e: Exception) {
+                        http("DELETE", path)
+                    }
+                }
+            }
         }
         try { pc?.close() } catch (e: Exception) {}
         try { audioTrack?.dispose() } catch (e: Exception) {}
