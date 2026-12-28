@@ -186,6 +186,11 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
     }
 
+    private fun startCallService() {
+        val i = Intent(this, CallService::class.java)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+    }
+
     private fun startScreenCapture(resultCode: Int, data: Intent) {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
@@ -274,14 +279,40 @@ class MainActivity : AppCompatActivity() {
     inner class Bridge {
         @JavascriptInterface
         fun startCall() {
-            val i = Intent(this@MainActivity, CallService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            startCallService()
         }
 
         @JavascriptInterface
         fun stopCall() {
             runOnUiThread { stopScreenCapture() }
             stopService(Intent(this@MainActivity, CallService::class.java))
+        }
+
+        @JavascriptInterface
+        fun startNativeCaller(myKey: String, myName: String, peerKey: String) {
+            startCallService()
+            NativeCall.startCaller(this@MainActivity, myKey, myName, peerKey)
+        }
+
+        @JavascriptInterface
+        fun startNativeCallee(myKey: String) {
+            startCallService()
+            NativeCall.startCallee(this@MainActivity, myKey)
+        }
+
+        @JavascriptInterface
+        fun toggleNativeMute() {
+            NativeCall.toggleMute()
+        }
+
+        @JavascriptInterface
+        fun endNativeCall() {
+            NativeCall.end()
+        }
+
+        @JavascriptInterface
+        fun isNativeCallActive(): Boolean {
+            return NativeCall.active
         }
 
         @JavascriptInterface
