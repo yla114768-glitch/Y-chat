@@ -150,12 +150,18 @@ const B='https://kish-y-default-rtdb.firebaseio.com/youssefchat/y2';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const key=n=>btoa(unescape(encodeURIComponent(n))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
-const api=(p,m,body)=>fetch(B+p+'.json',{method:m||'GET',body:body!==undefined?JSON.stringify(body):undefined}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json();});
+const api=(p,m,body)=>{
+  const c=new AbortController();
+  const t=setTimeout(()=>c.abort(),(!m||m==='GET')?6000:20000);
+  return fetch(B+p+'.json',{method:m||'GET',signal:c.signal,
+    body:body!==undefined?JSON.stringify(body):undefined})
+    .then(r=>{clearTimeout(t);if(!r.ok)throw new Error(r.status);return r.json();})
+    .catch(e=>{clearTimeout(t);throw e;});
+};
 const apiLast=(p,n)=>fetch(B+p+'.json?orderBy="$key"&limitToLast='+n).then(r=>r.json());
 function cacheGet(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}}
 function cacheSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 
-/* Streaming: اتصال ساكت، ومفيش إعادة اتصال كل ثانية */
 function listen(path,cb,query){
   let data=null,es=null,closed=false,retry=2000,stableTimer=null;
   function apply(ev){
@@ -181,7 +187,7 @@ function listen(path,cb,query){
     es.addEventListener('patch',apply);
     es.onerror=()=>{
       clearTimeout(stableTimer);es.close();
-      if(!closed)setTimeout(connect,retry=Math.min(retry*2,30000));
+      if(!closed)setTimeout(connect,retry=Math.min(retry*2,5000));
     };
   }
   connect();
@@ -288,7 +294,6 @@ async function sendReq(k){await api('/requests/'+k+'/'+myKey,'PUT',{name:me,time
 async function acceptReq(k){await api('/friends/'+myKey+'/'+k,'PUT',true);await api('/friends/'+k+'/'+myKey,'PUT',true);await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 async function rejectReq(k){await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 
-/* الشات: بيجيب الجديد بس، مش آخر 50 رسالة بالصور كل مرة */
 function openChat(k){
   targetKey=k;target=(allUsers[k]||{}).name||'';
   $('chatTitle').textContent=target;$('chatAvatar').innerHTML=avatar(allUsers[k],k);
@@ -322,20 +327,19 @@ async function unblock(k){await api('/blocked/'+myKey+'/'+k,'DELETE');toast('ا�
 
 function queue(){return cacheGet('outbox',[]);}
 function setQueue(q){cacheSet('outbox',q);}
-let flushing=false;
-async function flushQueue(){
-  if(flushing||!me)return;flushing=true;
-  let q=queue();
-  while(q.length){
-    const item=q[0];
-    try{
-      await api(item.path+'/'+item.id,'PUT',item.msg);
-      q.shift();setQueue(q);
-      markSent(item);
-    }catch(e){break;}
+let sending=new Set();
+function flushQueue(){
+  if(!me)return;
+  for(const item of queue()){
+    if(sending.has(item.id))continue;
+    sending.add(item.id);
+    api(item.path+'/'+item.id,'PUT',item.msg)
+      .then(()=>{setQueue(queue().filter(i=>i.id!==item.id));markSent(item);})
+      .catch(()=>{})
+      .finally(()=>sending.delete(item.id));
   }
-  flushing=false;
 }
+setInterval(flushQueue,10000);
 function markSent(item){
   const ck='msgs_'+item.path;
   const arr=cacheGet(ck,[]);const m=arr.find(x=>x._k===item.id);
@@ -664,7 +668,6 @@ function endCall(remote){
 })();
 </script>
 <script>
-// زرار الرجوع للمكالمة
 var backCallBtn=document.createElement('button');
 backCallBtn.textContent='📞';
 backCallBtn.style.cssText='position:fixed;bottom:100px;left:14px;width:56px;height:56px;border-radius:50%;background:#16a34a;font-size:24px;z-index:30;display:none;box-shadow:0 4px 14px rgba(0,0,0,.5)';
@@ -680,8 +683,19 @@ setInterval(function(){
 },500);
 </script>
 <script>
-// المكالمة الصوتية على المحرك الأصلي
-var nativeCall=false,nativeMuted=false,nativeStartTime=0;
+var nativeCall=false,nativeMuted=false,nativeStartTime=0,nativeStatusListener=null;
+function watchNativeStatus(){
+  if(nativeStatusListener)nativeStatusListener.close();
+  nativeStatusListener=listen(callPath+'/status',function(st){
+    if(!nativeCall)return;
+    if(st==='accepted'){
+      stopSounds();
+      document.getElementById('callInfo').textContent='متصل ✅';
+    }else if(st===null&&Date.now()-nativeStartTime>6000){
+      closeNativeUI();
+    }
+  });
+}
 var _startCall=startCall;
 startCall=async function(video){
   if(!video&&window.AndroidApp&&AndroidApp.startNativeCaller){
@@ -693,6 +707,7 @@ startCall=async function(video){
     document.getElementById('callInfo').textContent='بيتصل بـ '+target+'...';
     document.getElementById('muteBtn').textContent='🎤';
     startRingback();
+    watchNativeStatus();
     AndroidApp.startNativeCaller(myKey,me,targetKey);
     api(thread(),'POST',{from:myKey,name:me,type:'call',video:false,text:'',time:Date.now()}).catch(function(){});
     return;
@@ -710,6 +725,7 @@ acceptCall=async function(){
     document.getElementById('local').style.display='none';
     document.getElementById('callInfo').textContent='متصل مع '+incData.fromName+' ✅';
     document.getElementById('muteBtn').textContent='🎤';
+    watchNativeStatus();
     AndroidApp.startNativeCallee(myKey);
     return;
   }
@@ -725,6 +741,7 @@ toggleMute=function(){
 };
 function closeNativeUI(){
   nativeCall=false;inCall=false;stopSounds();
+  if(nativeStatusListener){nativeStatusListener.close();nativeStatusListener=null;}
   document.getElementById('callScreen').classList.remove('on');
   document.getElementById('callScreen').classList.remove('mini');
   localStorage.removeItem('callSession');window.rejoinSession=null;
@@ -738,14 +755,6 @@ endCall=function(remote){
   }
   return _endCall2(remote);
 };
-setInterval(async function(){
-  try{
-    if(!nativeCall||!callPath)return;
-    var st=await api(callPath+'/status');
-    if(!st){if(Date.now()-nativeStartTime>6000)closeNativeUI();return;}
-    if(st==='accepted'){stopSounds();document.getElementById('callInfo').textContent='متصل ✅';}
-  }catch(e){}
-},2000);
 window.openCallOrRejoin=async function(){
   if(window.AndroidApp&&AndroidApp.isNativeCallActive&&AndroidApp.isNativeCallActive()){
     nativeCall=true;inCall=true;
