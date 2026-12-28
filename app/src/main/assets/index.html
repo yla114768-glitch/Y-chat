@@ -213,7 +213,7 @@ function toast(t){$('toast').textContent=t;$('toast').style.display='block';setT
 let me='',myKey='',allUsers=cacheGet('cacheUsers',{});
 let myFriends={},myBlocked={},sentReqs={},myRequests={};
 let target='',targetKey='',curChannel='';
-let curMsgs=[],chatListener=null,channelListener=null;
+let curMsgs=[],chatListener=null,channelListener=null,chatPoll=null;
 let listeners=[];
 
 async function register(){const n=$('name').value.trim(),p=$('pin').value.trim();if(n.length<3||p.length<4)return show('اسم 3 حروف على الأقل ورقم سري 4 على الأقل');if(await api('/users/'+key(n)))return show('الاسم ده مستخدم، اختار غيره');await api('/users/'+key(n),'PUT',{name:n,pin:p,photo:'',photoPrivacy:'public'});enter(n,p);}
@@ -294,6 +294,20 @@ async function sendReq(k){await api('/requests/'+k+'/'+myKey,'PUT',{name:me,time
 async function acceptReq(k){await api('/friends/'+myKey+'/'+k,'PUT',true);await api('/friends/'+k+'/'+myKey,'PUT',true);await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 async function rejectReq(k){await api('/requests/'+myKey+'/'+k,'DELETE');await api('/sent/'+k+'/'+myKey,'DELETE');}
 
+function mergeMsgs(data){
+  if(!data)return;
+  const byKey={};curMsgs.forEach(m=>byKey[m._k]=m);
+  Object.entries(data).forEach(([mk,v])=>{byKey[mk]={...v,_k:mk};});
+  curMsgs=Object.values(byKey).sort((a,b)=>a.time-b.time).slice(-200);
+  curMsgs.forEach(m=>{
+    if(m.from!==myKey&&!m.seen&&!m.pending){
+      m.seen=true;m.delivered=true;
+      api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true}).catch(()=>{});
+    }
+  });
+  cacheSet('msgs_'+thread(),curMsgs);
+  renderMsgs();
+}
 function openChat(k){
   targetKey=k;target=(allUsers[k]||{}).name||'';
   $('chatTitle').textContent=target;$('chatAvatar').innerHTML=avatar(allUsers[k],k);
@@ -306,22 +320,24 @@ function openChat(k){
   const q=lastKey
     ? 'orderBy="$key"&startAt="'+lastKey+'"'
     : 'orderBy="$key"&limitToLast=20';
-  chatListener=listen(thread(),data=>{
-    if(!data)return;
-    const byKey={};curMsgs.forEach(m=>byKey[m._k]=m);
-    Object.entries(data).forEach(([mk,v])=>{byKey[mk]={...v,_k:mk};});
-    curMsgs=Object.values(byKey).sort((a,b)=>a.time-b.time).slice(-200);
-    curMsgs.forEach(m=>{
-      if(m.from!==myKey&&!m.seen&&!m.pending){
-        m.seen=true;m.delivered=true;
-        api(thread()+'/'+m._k,'PATCH',{seen:true,delivered:true}).catch(()=>{});
-      }
-    });
-    cacheSet('msgs_'+thread(),curMsgs);
-    renderMsgs();
-  },q);
+  chatListener=listen(thread(),mergeMsgs,q);
+  if(chatPoll)clearInterval(chatPoll);
+  chatPoll=setInterval(async()=>{
+    if(!targetKey)return;
+    const real2=curMsgs.filter(m=>!m.pending);
+    const lk=real2.length?real2[real2.length-1]._k:'';
+    try{
+      const data=await fetch(B+thread()+'.json?orderBy="$key"&startAt="'+lk+'~"')
+        .then(r=>r.json());
+      mergeMsgs(data);
+    }catch(e){}
+  },3000);
 }
-function closeChat(){if(chatListener)chatListener.close();chatListener=null;$('chatScreen').classList.remove('on');targetKey='';renderFriends();}
+function closeChat(){
+  if(chatPoll){clearInterval(chatPoll);chatPoll=null;}
+  if(chatListener)chatListener.close();chatListener=null;
+  $('chatScreen').classList.remove('on');targetKey='';renderFriends();
+}
 async function blockUser(){if(!await dlg('تحظر '+target+'؟ مش هيقدر يبعتلك ولا يرن عليك.','','حظر'))return;await api('/blocked/'+myKey+'/'+targetKey,'PUT',target);closeChat();toast('اتحظر 🚫');}
 async function unblock(k){await api('/blocked/'+myKey+'/'+k,'DELETE');toast('اتفك الحظر ✅');}
 
